@@ -1,3 +1,5 @@
+中文文档：[README.zh-CN.md](README.zh-CN.md)
+
 # Table of contents
 - [Description](#description)
 - [Installation](#installation)

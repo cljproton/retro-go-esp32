@@ -1,6 +1,11 @@
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/components")
 
+# 虚拟手柄需要 Wi-Fi，游戏 app 默认关闭了网络，这里统一打开
+if(RG_ENABLE_VPAD OR RG_ENABLE_VPAD_WS)
+    set(RG_ENABLE_NETWORKING 1)
+endif()
+
 macro(rg_setup_compile_options)
     component_compile_options(
         -D${RG_BUILD_TARGET}=1
@@ -8,6 +13,11 @@ macro(rg_setup_compile_options)
         -fjump-tables -ftree-switch-conversion
         ${ARGV}
     )
+
+    # GCC 15 新增的警告在旧模拟器代码里会触发 -Werror，IDF 6 下降级处理
+    if(IDF_VERSION_MAJOR GREATER 5)
+        component_compile_options(-Wno-error=unterminated-string-initialization)
+    endif()
 
     # The PSRAM cache bug is responsible for many subtile bugs and crashes. The workaround has a
     # significant performance impact but the alternative is instability... Enabling the fix here

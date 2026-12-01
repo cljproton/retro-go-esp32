@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.5)
-set(COMPONENTS "main retro-go fmsx")
+set(RG_ENABLE_VPAD 1)
+set(RG_ENABLE_VPAD_WS 1)
+set(COMPONENTS "main retro-go fmsx esp_http_server")
 set(RG_ENABLE_NETWORKING 0)
 include(../base.cmake)
 project(fmsx)

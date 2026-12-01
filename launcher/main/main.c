@@ -16,9 +16,14 @@
 #include "webui.h"
 #include "updater.h"
 
+#ifdef RG_ENABLE_NETWORKING
+#include "rg_network.h"
+#endif
+
 static rg_app_t *app;
 
 #define SETTING_WEBUI "HTTPFileServer"
+#define SETTING_WIFI_SETUP_DONE "WiFiSetupDone"
 
 static rg_gui_event_t toggle_tab_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
@@ -207,8 +212,27 @@ static void retro_loop(void)
 
 #ifdef RG_ENABLE_NETWORKING
     rg_network_init();
-    if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+
+    // Check if WiFi setup is done
+    bool wifi_setup_done = rg_settings_get_number(NS_APP, SETTING_WIFI_SETUP_DONE, false);
+    if (!wifi_setup_done)
+    {
+        // Enter setup mode - start AP and webui
+        rg_network_wifi_stop();
+        rg_wifi_config_t setup_config = {0};
+        strcpy(setup_config.ssid, "RETRO-GO-SETUP");
+        setup_config.ap_mode = true;
+        rg_network_wifi_set_config(&setup_config);
+        rg_network_wifi_start();
         webui_start();
+        rg_gui_alert(_("WiFi Setup"), _("Connect to the 'RETRO-GO-SETUP' WiFi network and open http://192.168.4.1/ in a browser to configure WiFi."));
+    }
+    else
+    {
+        // Normal mode - start STA and webui if enabled
+        if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+            webui_start();
+    }
 #endif
 
     if (!gui_get_current_tab())

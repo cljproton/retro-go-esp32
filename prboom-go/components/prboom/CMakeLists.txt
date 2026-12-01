@@ -4,6 +4,9 @@ set(COMPONENT_REQUIRES "retro-go")
 register_component()
 
 rg_setup_compile_options(
+    -std=gnu11
+    -Wno-error=old-style-definition
+    -Wno-error=compare-distinct-pointer-types
     -Wno-error=address
     -Wno-misleading-indentation
     -Wno-format-overflow

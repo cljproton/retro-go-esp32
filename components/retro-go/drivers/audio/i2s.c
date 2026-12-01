@@ -10,7 +10,36 @@
 #endif
 
 #include <driver/gpio.h>
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#define RG_I2S_NEW_DRIVER 1
+#include <driver/i2s_std.h>
+#else
 #include <driver/i2s.h>
+#endif
+
+#ifdef RG_AUDIO_CODEC_ES8311
+#include "es8311.h"
+#endif
+
+#ifdef RG_I2S_NEW_DRIVER
+static i2s_chan_handle_t i2s_tx_handle;
+static int i2s_sample_rate;
+
+static i2s_std_config_t i2s_get_std_config(int sample_rate)
+{
+    return (i2s_std_config_t){
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
+        .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = GPIO_NUM_NC,
+            .bclk = RG_GPIO_SND_I2S_BCK,
+            .ws = RG_GPIO_SND_I2S_WS,
+            .dout = RG_GPIO_SND_I2S_DATA,
+            .din = GPIO_NUM_NC,
+        },
+    };
+}
+#endif
 
 #ifdef RG_GPIO_SND_AMP_ENABLE_INVERT
 #define MUTE_ENABLE 1
@@ -40,6 +69,10 @@ static bool driver_init(int device, int sample_rate)
 
     if (state.device == 0)
     {
+#ifdef RG_I2S_NEW_DRIVER
+        state.last_error = "Internal DAC is not supported with IDF 6+";
+        return false;
+#else
     #if RG_AUDIO_USE_INT_DAC
         esp_err_t ret = i2s_driver_install(I2S_NUM_0, &(i2s_config_t){
             .mode = I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN,
@@ -58,9 +91,46 @@ static bool driver_init(int device, int sample_rate)
     #else
         state.last_error = "This device does not support internal DAC mode!";
     #endif
+#endif
     }
     else if (state.device == 1)
     {
+#ifdef RG_AUDIO_CODEC_ES8311
+        // ES8311 codec: I2S in slave mode, ES8311 provides MCLK
+        if (!rg_es8311_init(sample_rate))
+        {
+            state.last_error = "ES8311 init failed";
+            return false;
+        }
+        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_SLAVE);
+        esp_err_t ret = i2s_new_channel(&chan_cfg, &i2s_tx_handle, NULL);
+        if (ret == ESP_OK)
+        {
+            i2s_std_config_t std_cfg = i2s_get_std_config(sample_rate);
+            // ES8311 is I2S master, we just need to configure slot and GPIO
+            std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+            if ((ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg)) == ESP_OK)
+                ret = i2s_channel_enable(i2s_tx_handle);
+        }
+        if (ret == ESP_OK)
+            i2s_sample_rate = sample_rate;
+        else
+            state.last_error = esp_err_to_name(ret);
+#else
+#ifdef RG_I2S_NEW_DRIVER
+        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+        esp_err_t ret = i2s_new_channel(&chan_cfg, &i2s_tx_handle, NULL);
+        if (ret == ESP_OK)
+        {
+            i2s_std_config_t std_cfg = i2s_get_std_config(sample_rate);
+            if ((ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg)) == ESP_OK)
+                ret = i2s_channel_enable(i2s_tx_handle);
+        }
+        if (ret == ESP_OK)
+            i2s_sample_rate = sample_rate;
+        else
+            state.last_error = esp_err_to_name(ret);
+#else
     #if RG_AUDIO_USE_EXT_DAC
         esp_err_t ret = i2s_driver_install(I2S_NUM_0, &(i2s_config_t){
             .mode = I2S_MODE_MASTER | I2S_MODE_TX,
@@ -90,6 +160,8 @@ static bool driver_init(int device, int sample_rate)
     #else
         state.last_error = "This device does not support external DAC mode!";
     #endif
+#endif
+#endif
     }
     #ifdef RG_GPIO_SND_AMP_ENABLE
         gpio_reset_pin(RG_GPIO_SND_AMP_ENABLE);
@@ -101,12 +173,52 @@ static bool driver_init(int device, int sample_rate)
 
 static bool driver_set_sample_rates(int sampleRate)
 {
+#ifdef RG_AUDIO_CODEC_ES8311
+    if (!rg_es8311_set_sample_rate(sampleRate))
+        return false;
+#ifdef RG_I2S_NEW_DRIVER
+    if (i2s_tx_handle)
+        i2s_channel_disable(i2s_tx_handle);
+    i2s_std_config_t std_cfg = i2s_get_std_config(sampleRate);
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    if (i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg) != ESP_OK)
+        return false;
+    if (i2s_channel_enable(i2s_tx_handle) != ESP_OK)
+        return false;
+    i2s_sample_rate = sampleRate;
+    return true;
+#endif
+#else
+#ifdef RG_I2S_NEW_DRIVER
+    if (i2s_sample_rate == sampleRate)
+        return true;
+    if (i2s_tx_handle)
+        i2s_channel_disable(i2s_tx_handle);
+    i2s_std_config_t std_cfg = i2s_get_std_config(sampleRate);
+    if (i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg) != ESP_OK)
+        return false;
+    if (i2s_channel_enable(i2s_tx_handle) != ESP_OK)
+        return false;
+    i2s_sample_rate = sampleRate;
+    return true;
+#else
     return i2s_set_sample_rates(I2S_NUM_0, sampleRate) == ESP_OK;
+#endif
+#endif
 }
 
 static bool driver_deinit(void)
 {
+#ifdef RG_I2S_NEW_DRIVER
+    if (i2s_tx_handle)
+    {
+        i2s_channel_disable(i2s_tx_handle);
+        i2s_del_channel(i2s_tx_handle);
+        i2s_tx_handle = NULL;
+    }
+#else
     i2s_driver_uninstall(I2S_NUM_0);
+#endif
     if (state.device == 0)
     {
     #if RG_AUDIO_USE_INT_DAC
@@ -179,7 +291,11 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
         if (i == count - 1 || ++pos == RG_COUNT(buffer))
         {
             size_t written;
+#ifdef RG_I2S_NEW_DRIVER
+            if (i2s_channel_write(i2s_tx_handle, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
+#else
             if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
+#endif
                 RG_LOGW("I2S Submission error! Written: %d/%d\n", written, pos * 4);
             pos = 0;
         }
@@ -189,7 +305,13 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 
 static bool driver_set_mute(bool mute)
 {
+#ifdef RG_AUDIO_CODEC_ES8311
+    if (!rg_es8311_set_mute(mute))
+        return false;
+#endif
+#ifndef RG_I2S_NEW_DRIVER
     i2s_zero_dma_buffer(I2S_NUM_0);
+#endif
     #ifdef RG_GPIO_SND_AMP_ENABLE
     gpio_set_level(RG_GPIO_SND_AMP_ENABLE, mute ? MUTE_ENABLE : MUTE_DISABLE);
     #endif
@@ -199,6 +321,10 @@ static bool driver_set_mute(bool mute)
 
 static bool driver_set_volume(int volume)
 {
+#ifdef RG_AUDIO_CODEC_ES8311
+    if (!rg_es8311_set_volume(volume))
+        return false;
+#endif
     state.volume = volume;
     return true;
 }

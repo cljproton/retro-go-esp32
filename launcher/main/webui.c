@@ -3,6 +3,7 @@
 
 #ifdef RG_ENABLE_NETWORKING
 #include <esp_http_server.h>
+#include <esp_wifi.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <cJSON.h>
@@ -10,6 +11,10 @@
 
 // static const char webui_html[];
 #include "webui.html.h"
+
+#ifdef RG_ENABLE_VPAD_WS
+#include "rg_webdav.h"
+#endif
 
 static httpd_handle_t server;
 static char *http_buffer;
@@ -41,6 +46,31 @@ static int add_file(const rg_scandir_t *entry, void *arg)
     cJSON_AddBoolToObject(obj, "is_dir", entry->is_dir);
     cJSON_AddItemToArray((cJSON *)arg, obj);
     return RG_SCANDIR_CONTINUE;
+}
+
+static esp_err_t wifi_scan_request(wifi_ap_record_t *out, int *out_count)
+{
+    wifi_scan_config_t scan_config = {0};
+    scan_config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    scan_config.scan_time.active.max = 300;
+    esp_err_t err = esp_wifi_scan_start(&scan_config, true);
+    if (err != ESP_OK)
+        return err;
+
+    uint16_t num = 32;
+    wifi_ap_record_t *aps = malloc(num * sizeof(wifi_ap_record_t));
+    if (aps)
+    {
+        esp_wifi_scan_get_ap_records(&num, aps);
+        *out_count = num;
+        memcpy(out, aps, num * sizeof(wifi_ap_record_t));
+        free(aps);
+    }
+    else
+        *out_count = 0;
+
+    esp_wifi_clear_ap_list();
+    return ESP_OK;
 }
 
 static esp_err_t http_api_handler(httpd_req_t *req)
@@ -89,8 +119,114 @@ static esp_err_t http_api_handler(httpd_req_t *req)
         success = (fp = fopen(arg1, "wb")) && fclose(fp) == 0;
         gui_invalidate();
     }
+    else if (strcmp(cmd, "wifi_status") == 0)
+    {
+        rg_wifi_config_t config;
+        cJSON_AddBoolToObject(response, "setup_mode", !rg_network_wifi_read_config(0, &config));
+        cJSON_AddNumberToObject(response, "state", rg_network_get_info().state);
+        cJSON_AddStringToObject(response, "ssid", config.ssid);
+        success = true;
+    }
+    else if (strcmp(cmd, "wifi_scan") == 0)
+    {
+        wifi_ap_record_t aps[16];
+        int count = 0;
+        success = wifi_scan_request(aps, &count) == ESP_OK;
+        cJSON *arr = cJSON_CreateArray();
+        cJSON_AddItemToObject(response, "access_points", arr);
+        if (success)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                cJSON *ap = cJSON_CreateObject();
+                cJSON_AddStringToObject(ap, "ssid", (const char *)aps[i].ssid);
+                cJSON_AddNumberToObject(ap, "rssi", aps[i].rssi);
+                cJSON_AddItemToArray(arr, ap);
+            }
+        }
+    }
+    else if (strcmp(cmd, "wifi_config") == 0)
+    {
+        // arg1 = SSID, arg2 = password
+        rg_wifi_config_t config;
+        memset(&config, 0, sizeof(config));
+        strncpy(config.ssid, arg1, sizeof(config.ssid));
+        strncpy(config.password, arg2, sizeof(config.password));
+        config.ap_mode = false;
+
+        rg_settings_set_string(NS_WIFI, "ssid", config.ssid);
+        rg_settings_set_string(NS_WIFI, "password", config.password);
+        rg_settings_set_number(NS_WIFI, "channel", config.channel);
+        rg_settings_set_number(NS_WIFI, "mode", config.ap_mode);
+        rg_settings_set_boolean(NS_WIFI, "Enable", true);
+        rg_settings_set_number(NS_APP, "WiFiSetupDone", 1);
+        rg_settings_commit();
+
+        rg_network_wifi_set_config(&config);
+        success = rg_network_wifi_start();
+    }
 
     gui.http_lock = false;
+#ifdef RG_ENABLE_VPAD_WS
+    else if (strcmp(cmd, "webdav_config") == 0)
+    {
+        // arg1 = URL, arg2 = "username:password"
+        char *url = strdup(arg1);
+        char *userpass = arg2[0] ? strdup(arg2) : NULL;
+        char *username = userpass;
+        char *password = userpass ? strchr(userpass, ':') : NULL;
+        if (password)
+        {
+            *password++ = '\0';
+        }
+        success = rg_webdav_init(url, username, password);
+        free(url);
+        if (userpass)
+            free(userpass);
+    }
+    else if (strcmp(cmd, "webdav_list") == 0)
+    {
+        // arg1 = remote path
+        rg_webdav_list_t list;
+        if (rg_webdav_list(arg1, &list))
+        {
+            cJSON *array = cJSON_AddArrayToObject(response, "entries");
+            for (size_t i = 0; i < list.count; ++i)
+            {
+                cJSON *obj = cJSON_CreateObject();
+                cJSON_AddStringToObject(obj, "name", list.entries[i].name);
+                cJSON_AddStringToObject(obj, "href", list.entries[i].href);
+                cJSON_AddBoolToObject(obj, "is_dir", list.entries[i].is_dir);
+                cJSON_AddNumberToObject(obj, "size", list.entries[i].size);
+                cJSON_AddItemToArray(array, obj);
+            }
+            rg_webdav_list_free(&list);
+            success = true;
+        }
+    }
+    else if (strcmp(cmd, "webdav_download") == 0)
+    {
+        // arg1 = remote path, arg2 = local path
+        success = rg_webdav_download(arg1, arg2);
+    }
+    else if (strcmp(cmd, "webdav_delete") == 0)
+    {
+        // arg1 = local path
+        success = rg_storage_delete(arg1);
+        gui_invalidate();
+    }
+    else if (strcmp(cmd, "webdav_clear_downloads") == 0)
+    {
+        // arg1 = confirm string "confirm"
+        if (strcmp(arg1, "confirm") == 0)
+        {
+            // Delete all files under /sd/roms recursively
+            // For simplicity, just remove the roms directory and recreate it
+            success = rg_storage_delete("/sd/roms") && rg_storage_mkdir("/sd/roms");
+            gui_invalidate();
+        }
+    }
+#endif
 
     cJSON_AddBoolToObject(response, "success", success);
 
@@ -221,6 +357,8 @@ void webui_start(void)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
+    // IDF 默认 httpd 任务栈仅 4096，处理 WebUI 请求易溢出导致 LoadProhibited
+    config.stack_size = 8 * 1024;
 
     esp_err_t err = httpd_start(&server, &config);
     if (err != ESP_OK)

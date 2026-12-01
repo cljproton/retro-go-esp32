@@ -1,13 +1,27 @@
 #include "rg_system.h"
 #include "rg_input.h"
 
+#ifdef RG_ENABLE_VPAD
+#include "rg_vpad.h"
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
 #ifdef ESP_PLATFORM
 #include <driver/gpio.h>
+// IDF 5.0 起移除了 legacy adc 驱动，改用 esp_adc 新 API
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+#define RG_ADC_NEW_DRIVER 1
+#include <esp_adc/adc_oneshot.h>
+#if RG_BATTERY_DRIVER == 1
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
+#endif
+#else
 #include <driver/adc.h>
+#endif
 // This is a lazy way to silence deprecation notices on some esp-idf versions...
 // This hardcoded value is the first thing to check if something stops working!
 #define ADC_ATTEN_DB_11 3
@@ -16,8 +30,16 @@
 #endif
 
 #if RG_BATTERY_DRIVER == 1
+#ifdef RG_ADC_NEW_DRIVER
+static adc_cali_handle_t adc_chars;
+#else
 #include <esp_adc_cal.h>
 static esp_adc_cal_characteristics_t adc_chars;
+#endif
+#endif
+
+#ifdef RG_ADC_NEW_DRIVER
+static adc_oneshot_unit_handle_t adc_units[2];
 #endif
 
 #ifdef RG_GAMEPAD_ADC_MAP
@@ -50,6 +72,20 @@ static rg_battery_t battery_state = {0};
 #ifdef ESP_PLATFORM
 static inline int adc_get_raw(adc_unit_t unit, adc_channel_t channel)
 {
+#ifdef RG_ADC_NEW_DRIVER
+    int value = -1;
+    if (unit != ADC_UNIT_1 && unit != ADC_UNIT_2)
+    {
+        RG_LOGE("Invalid ADC unit %d", (int)unit);
+        return -1;
+    }
+    if (adc_oneshot_read(adc_units[unit], channel, &value) != ESP_OK)
+    {
+        RG_LOGE("ADC%d reading failed (wifi active?)", (int)unit + 1);
+        return -1;
+    }
+    return value;
+#else
     if (unit == ADC_UNIT_1)
     {
         return adc1_get_raw(channel);
@@ -63,6 +99,7 @@ static inline int adc_get_raw(adc_unit_t unit, adc_channel_t channel)
     }
     RG_LOGE("Invalid ADC unit %d", (int)unit);
     return -1;
+#endif
 }
 #endif
 
@@ -78,7 +115,14 @@ bool rg_input_read_battery_raw(rg_battery_t *out)
         int value = adc_get_raw(RG_BATTERY_ADC_UNIT, RG_BATTERY_ADC_CHANNEL);
         if (value < 0)
             return false;
+#ifdef RG_ADC_NEW_DRIVER
+        int voltage = 0;
+        if (!adc_chars || adc_cali_raw_to_voltage(adc_chars, value, &voltage) != ESP_OK)
+            return false;
+        raw_value += voltage;
+#else
         raw_value += esp_adc_cal_raw_to_voltage(value, &adc_chars);
+#endif
     }
     raw_value /= 4;
 #elif RG_BATTERY_DRIVER == 2 /* I2C */
@@ -227,6 +271,9 @@ static void input_task(void *arg)
     {
         if (rg_input_read_gamepad_raw(&state))
         {
+#ifdef RG_ENABLE_VPAD
+            state |= rg_vpad_get_state();
+#endif
             for (int i = 0; i < RG_KEY_COUNT; ++i)
             {
                 uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
@@ -271,6 +318,28 @@ void rg_input_init(void)
 
 #if defined(RG_GAMEPAD_ADC_MAP)
     RG_LOGI("Initializing ADC gamepad driver...");
+#ifdef RG_ADC_NEW_DRIVER
+    // 新驱动不再有全局位宽配置，每个 unit 单独创建，位宽在通道配置里指定
+    adc_oneshot_unit_init_cfg_t unit_cfg = {.ulp_mode = ADC_ULP_MODE_DISABLE};
+    unit_cfg.unit_id = ADC_UNIT_1;
+    adc_oneshot_new_unit(&unit_cfg, &adc_units[ADC_UNIT_1]);
+    unit_cfg.unit_id = ADC_UNIT_2;
+    adc_oneshot_new_unit(&unit_cfg, &adc_units[ADC_UNIT_2]);
+    for (size_t i = 0; i < RG_COUNT(keymap_adc); ++i)
+    {
+        const rg_keymap_adc_t *mapping = &keymap_adc[i];
+        if (mapping->unit == ADC_UNIT_1 || mapping->unit == ADC_UNIT_2)
+        {
+            adc_oneshot_chan_cfg_t chan_cfg = {
+                .atten = (adc_atten_t)mapping->atten,
+                .bitwidth = ADC_BITWIDTH_DEFAULT,
+            };
+            adc_oneshot_config_channel(adc_units[mapping->unit], mapping->channel, &chan_cfg);
+        }
+        else
+            RG_LOGE("Invalid ADC unit %d!", (int)mapping->unit);
+    }
+#else
     adc1_config_width(ADC_WIDTH_MAX - 1);
     for (size_t i = 0; i < RG_COUNT(keymap_adc); ++i)
     {
@@ -282,6 +351,7 @@ void rg_input_init(void)
         else
             RG_LOGE("Invalid ADC unit %d!", (int)mapping->unit);
     }
+#endif
     UPDATE_GLOBAL_MAP(keymap_adc);
 #endif
 
@@ -337,6 +407,34 @@ void rg_input_init(void)
 
 #if RG_BATTERY_DRIVER == 1 /* ADC */
     RG_LOGI("Initializing ADC battery driver...");
+#ifdef RG_ADC_NEW_DRIVER
+    if (RG_BATTERY_ADC_UNIT == ADC_UNIT_1 || RG_BATTERY_ADC_UNIT == ADC_UNIT_2)
+    {
+        if (!adc_units[RG_BATTERY_ADC_UNIT])
+        {
+            adc_oneshot_unit_init_cfg_t unit_cfg = {.ulp_mode = ADC_ULP_MODE_DISABLE};
+            unit_cfg.unit_id = RG_BATTERY_ADC_UNIT;
+            adc_oneshot_new_unit(&unit_cfg, &adc_units[RG_BATTERY_ADC_UNIT]);
+        }
+        adc_oneshot_chan_cfg_t chan_cfg = {
+            .atten = ADC_ATTEN_DB_11,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        adc_oneshot_config_channel(adc_units[RG_BATTERY_ADC_UNIT], RG_BATTERY_ADC_CHANNEL, &chan_cfg);
+
+        adc_cali_curve_fitting_config_t cali_cfg = {
+            .unit_id = RG_BATTERY_ADC_UNIT,
+            .atten = ADC_ATTEN_DB_11,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        // 没有校准 eFuse 的设备会失败，此时电池读数不可用（返回 false）
+        adc_cali_create_scheme_curve_fitting(&cali_cfg, &adc_chars);
+    }
+    else
+    {
+        RG_LOGE("Only ADC1 and ADC2 are supported for ADC battery driver!");
+    }
+#else
     if (RG_BATTERY_ADC_UNIT == ADC_UNIT_1)
     {
         adc1_config_width(ADC_WIDTH_MAX - 1); // there is no adc2_config_width
@@ -352,6 +450,7 @@ void rg_input_init(void)
     {
         RG_LOGE("Only ADC1 and ADC2 are supported for ADC battery driver!");
     }
+#endif
 #endif
 
     // The first read returns bogus data in some drivers, waste it.

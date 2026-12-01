@@ -196,7 +196,8 @@ bool rg_network_wifi_start(void)
         config.ap.authmode = wifi_config.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
         config.ap.channel = wifi_config.channel;
         config.ap.max_connection = 1;
-        TRY(esp_wifi_set_mode(WIFI_MODE_AP));
+        // AP 模式下 esp_wifi_scan_start 不支持扫描，需切到 APSTA 共存模式（AP 仍可配网，STA 可扫描）
+        TRY(esp_wifi_set_mode(WIFI_MODE_APSTA));
         TRY(esp_wifi_set_config(WIFI_IF_AP, &config));
         TRY(esp_wifi_start());
     }

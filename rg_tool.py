@@ -69,6 +69,17 @@ def run(cmd, cwd=None, check=True):
     return subprocess.run(cmd, shell=False, cwd=cwd, check=check)
 
 
+def parse_size(s):
+    """Parse size string with optional K/M/G suffix to bytes."""
+    s = s.strip().upper()
+    if s.endswith('K'):
+        return int(s[:-1]) * 1024
+    if s.endswith('M'):
+        return int(s[:-1]) * 1024 * 1024
+    if s.endswith('G'):
+        return int(s[:-1]) * 1024 * 1024 * 1024
+    return int(s)
+
 def build_image(apps, output_file, img_type="odroid", fatsize=0, target="unknown", version="unknown"):
     print("Building firmware image with: %s\n" % " ".join(apps))
     args = [MKFW_PY, "--type", img_type, "--name", PROJECT_NAME, "--icon", PROJECT_ICON, "--version", PROJECT_VER]
@@ -91,7 +102,8 @@ def build_image(apps, output_file, img_type="odroid", fatsize=0, target="unknown
             ota_next_id += 1
         args += [str(part[0]), str(subtype), str(part[2]), app, os.path.join(app, "build", app + ".bin")]
     if fatsize:
-        args += ["1", "129", fatsize, "vfs", "none"]
+        fatsize_bytes = parse_size(str(fatsize))
+        args += ["1", "129", str(fatsize_bytes), "vfs", "none"]
 
     run(args)
 

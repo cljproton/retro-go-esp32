@@ -1,5 +1,9 @@
 #include "rg_system.h"
 
+#ifdef RG_ENABLE_VPAD
+#include "rg_vpad.h"
+#endif
+
 #include <sys/time.h>
 #include <stdarg.h>
 #include <assert.h>
@@ -457,6 +461,10 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     rg_i2c_init();
     rg_i2c_gpio_init();
 #endif
+#ifdef RG_AUDIO_CODEC_ES8311
+    if (!rg_i2c_init())
+        RG_LOGE("I2C init for ES8311 failed!");
+#endif
 
     rg_storage_init();
     rg_input_init();
@@ -527,6 +535,29 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
 
     if (app.bootFlags & RG_BOOT_ONCE)
         update_boot_config(RG_APP_LAUNCHER, NULL, NULL, 0);
+
+#ifdef RG_ENABLE_VPAD
+    rg_network_init();
+    rg_vpad_init();
+
+    // 只在真正开机时显示一次，切换 app 属于软件重启，不重复显示
+    if (app.isColdBoot)
+    {
+        rg_network_t net = rg_network_get_info();
+        // Wi-Fi 是异步连接的，最多等 2 秒再取 IP
+        for (int i = 0; i < 20 && net.state != RG_NETWORK_CONNECTED; ++i)
+        {
+            rg_task_delay(100);
+            net = rg_network_get_info();
+        }
+        if (net.state == RG_NETWORK_CONNECTED)
+            rg_gui_draw_message("Retro-Go Pad %s / WEB http://%s/ / UDP %s:%d",
+                net.ip_addr, net.ip_addr, net.ip_addr, RG_VPAD_UDP_PORT);
+        else
+            rg_gui_draw_message("Retro-Go Pad: enable Wi-Fi in launcher options");
+        rg_task_delay(5000);
+    }
+#endif
 
     rg_task_create("rg_sysmon", &system_monitor_task, NULL, 3 * 1024, RG_TASK_PRIORITY_5, -1);
     app.initialized = true;
@@ -1127,6 +1158,11 @@ float rg_system_get_app_speed(void)
 
 void rg_system_set_overclock(int level)
 {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    // IDF 6 不再导出 rom_i2c_* 符号，超频暂不可用
+    RG_LOGW("Overclocking is not supported with IDF 6+");
+    return;
+#endif
 #if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3
     // None of this is documented by espressif but there are comments to be found in the file `rtc_clk.c` and `clk_tree_ll.h`
     extern void rom_i2c_writeReg(uint8_t block, uint8_t host_id, uint8_t reg_add, uint8_t data);
