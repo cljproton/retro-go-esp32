@@ -35,7 +35,11 @@ static i2s_std_config_t i2s_get_std_config(int sample_rate)
             .bclk = RG_GPIO_SND_I2S_BCK,
             .ws = RG_GPIO_SND_I2S_WS,
             .dout = RG_GPIO_SND_I2S_DATA,
+#ifdef RG_GPIO_SND_I2S_DIN
+            .din = RG_GPIO_SND_I2S_DIN,
+#else
             .din = GPIO_NUM_NC,
+#endif
         },
     };
 }
@@ -96,26 +100,31 @@ static bool driver_init(int device, int sample_rate)
     else if (state.device == 1)
     {
 #ifdef RG_AUDIO_CODEC_ES8311
-        // ES8311 codec: I2S in slave mode, ES8311 provides MCLK
+        // ES8311 codec: ESP32 is I2S master, outputs MCLK; ES8311 uses MCLK from ESP32
+        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+        esp_err_t ret = i2s_new_channel(&chan_cfg, &i2s_tx_handle, NULL);
+        if (ret == ESP_OK)
+        {
+            i2s_std_config_t std_cfg = i2s_get_std_config(sample_rate);
+            // ESP32 outputs MCLK on RG_GPIO_SND_I2S_MCK
+            std_cfg.gpio_cfg.mclk = RG_GPIO_SND_I2S_MCK;
+            std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+            if ((ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg)) == ESP_OK)
+                ret = i2s_channel_enable(i2s_tx_handle);
+        }
+        if (ret != ESP_OK)
+        {
+            state.last_error = esp_err_to_name(ret);
+            return false;
+        }
+        i2s_sample_rate = sample_rate;
+
+        // Now init ES8311 (after I2S is running and MCLK is outputting)
         if (!rg_es8311_init(sample_rate))
         {
             state.last_error = "ES8311 init failed";
             return false;
         }
-        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_SLAVE);
-        esp_err_t ret = i2s_new_channel(&chan_cfg, &i2s_tx_handle, NULL);
-        if (ret == ESP_OK)
-        {
-            i2s_std_config_t std_cfg = i2s_get_std_config(sample_rate);
-            // ES8311 is I2S master, we just need to configure slot and GPIO
-            std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-            if ((ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg)) == ESP_OK)
-                ret = i2s_channel_enable(i2s_tx_handle);
-        }
-        if (ret == ESP_OK)
-            i2s_sample_rate = sample_rate;
-        else
-            state.last_error = esp_err_to_name(ret);
 #else
 #ifdef RG_I2S_NEW_DRIVER
         i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
@@ -180,6 +189,7 @@ static bool driver_set_sample_rates(int sampleRate)
     if (i2s_tx_handle)
         i2s_channel_disable(i2s_tx_handle);
     i2s_std_config_t std_cfg = i2s_get_std_config(sampleRate);
+    std_cfg.gpio_cfg.mclk = RG_GPIO_SND_I2S_MCK;
     std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
     if (i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg) != ESP_OK)
         return false;

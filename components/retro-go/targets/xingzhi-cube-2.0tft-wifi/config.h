@@ -5,7 +5,7 @@
 #define RG_STORAGE_ROOT             "/sd"
 #define RG_STORAGE_FLASH_PARTITION  "vfs"
 
-// Audio: ES8311 codec over I2C, I2S 由 esp_driver_i2s 驱动
+// Audio: ES8311 codec over I2C, I2S 由 esp_driver_i2s 驱动（参考 xiaozhi: 24kHz, I2S master 输出 MCLK）
 #define RG_AUDIO_USE_INT_DAC        0
 #define RG_AUDIO_USE_EXT_DAC        1
 #define RG_AUDIO_CODEC_ES8311
@@ -15,16 +15,17 @@
 #define RG_GPIO_SND_I2S_BCK         GPIO_NUM_6
 #define RG_GPIO_SND_I2S_WS          GPIO_NUM_4
 #define RG_GPIO_SND_I2S_DATA        GPIO_NUM_15
+#define RG_GPIO_SND_I2S_DIN         GPIO_NUM_17
 #define RG_GPIO_SND_AMP_ENABLE      GPIO_NUM_3
 
-// Video: ST7789 292x240, SPI3, 横屏
+// Video: ST7789 292x240, SPI3, 竖屏
 #define RG_SCREEN_DRIVER            0
 #define RG_SCREEN_HOST              SPI3_HOST
 #define RG_SCREEN_SPEED             SPI_MASTER_FREQ_40M
 #define RG_SCREEN_BACKLIGHT         1
 #define RG_SCREEN_WIDTH             292
 #define RG_SCREEN_HEIGHT            240
-#define RG_SCREEN_ROTATION          0   // MY|BGR：竖屏
+#define RG_SCREEN_ROTATION          5   // MV|MY|BGR：SWAP_XY=true, MIRROR_Y=true (MV=0x20, MY=0x80, BGR=0x08 = 0xA8)
 #define RG_SCREEN_RGB_BGR           1   // BGR 顺序
 #define RG_SCREEN_VISIBLE_AREA      {0, 0, 0, 0}
 #define RG_SCREEN_SAFE_AREA         {0, 0, 0, 0}
@@ -48,8 +49,8 @@
     {RG_KEY_DOWN,  ADC_UNIT_1, ADC_CHANNEL_1, ADC_ATTEN_DB_11, 50, 1000},\
 }
 #define RG_GAMEPAD_GPIO_MAP {\
-    {RG_KEY_SELECT, .num = GPIO_NUM_0,  .pullup = 1, .level = 0},\
-    {RG_KEY_START,  .num = GPIO_NUM_16, .pullup = 1, .level = 0},\
+    {RG_KEY_START,  .num = GPIO_NUM_0,  .pullup = 1, .level = 0},\
+    {RG_KEY_SELECT, .num = GPIO_NUM_16, .pullup = 1, .level = 0},\
 }
 
 // Battery: ADC1/CH6，保留 xiaozhi 的量程换算
@@ -59,15 +60,21 @@
 #define RG_BATTERY_CALC_PERCENT(raw) (((raw) * 2.f - 3500.f) / (4200.f - 3500.f) * 100.f)
 #define RG_BATTERY_CALC_VOLTAGE(raw) ((raw) * 2.f * 0.001f)
 
-// 开机保持：GPIO48 是电源锁存，必须尽早拉高
+// 开机保持：GPIO48 是电源锁存，必须尽早拉高；GPIO5 为 ES8311 供电使能（参考 xiaozhi PWR_EN_GPIO）；GPIO16 为 Power_Dec；GPIO1 为 POWER_USB_IN
 #define RG_CUSTOM_PLATFORM_INIT()                             \
     gpio_set_direction(GPIO_NUM_48, GPIO_MODE_OUTPUT);       \
     gpio_set_level(GPIO_NUM_48, 1);                          \
     gpio_set_direction(GPIO_NUM_21, GPIO_MODE_OUTPUT);       \
     gpio_set_level(GPIO_NUM_21, 1);                          \
+    gpio_set_direction(GPIO_NUM_5, GPIO_MODE_OUTPUT);        \
+    gpio_set_level(GPIO_NUM_5, 1);                           \
+    gpio_set_direction(GPIO_NUM_16, GPIO_MODE_OUTPUT);       \
+    gpio_set_level(GPIO_NUM_16, 1);                          \
+    gpio_set_direction(GPIO_NUM_1, GPIO_MODE_OUTPUT);        \
+    gpio_set_level(GPIO_NUM_1, 1);                           \
     gpio_set_direction(RG_GPIO_LCD_CS, GPIO_MODE_OUTPUT);    \
     gpio_set_level(RG_GPIO_LCD_CS, 1);                       \
-    rg_task_delay(50);
+    rg_task_delay(200);
 
 // LCD pins
 #define RG_GPIO_LCD_MISO            GPIO_NUM_NC
