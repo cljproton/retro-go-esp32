@@ -4,10 +4,18 @@
 #if defined(RG_ENABLE_VPAD) && defined(RG_ENABLE_VPAD_WS)
 
 #include <esp_http_server.h>
+#include <esp_timer.h>
+#include <lwip/sockets.h>
+#ifdef RG_ENABLE_NETWORKING
+#include <esp_wifi.h>
+#endif
 #include <string.h>
 #include "vpad.html.h"
 
 static httpd_handle_t vpad_server;
+static int ws_fd = -1;
+static bool ws_nodelay = true;
+static uint32_t ws_proc_us;
 
 static esp_err_t vpad_root_handler(httpd_req_t *req)
 {
@@ -17,18 +25,67 @@ static esp_err_t vpad_root_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-static esp_err_t vpad_ws_handler(httpd_req_t *req)
+esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
 {
-    if (req->method == HTTP_GET)
-        return ESP_OK;
+    int64_t t0 = esp_timer_get_time();
+    int fd = httpd_req_to_sockfd(req);
+    if (fd != ws_fd)
+    {
+        ws_fd = fd;
+        int nodelay = ws_nodelay;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    }
 
-    uint8_t payload[8] = {0};
+    uint8_t payload[16] = {0};
     httpd_ws_frame_t frame = {.payload = payload};
     if (httpd_ws_recv_frame(req, &frame, sizeof(payload)) != ESP_OK)
         return ESP_OK;
+
+    // A/B 开关：0xA5 0x5C + TCP_NODELAY + Wi-Fi 省电，便于同一固件量测对比
+    if (frame.len >= 4 && payload[0] == 0xA5 && payload[1] == 0x5C)
+    {
+        ws_nodelay = payload[2] != 0;
+        int nodelay = ws_nodelay;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+#ifdef RG_ENABLE_NETWORKING
+        esp_wifi_set_ps(payload[3] ? WIFI_PS_MAX_MODEM : WIFI_PS_NONE);
+#endif
+        return ESP_OK;
+    }
+
+    // 状态回读：验证短按锁存是否生效
+    if (frame.len >= 2 && payload[0] == 0xA5 && payload[1] == 0x5B)
+    {
+        uint32_t state = rg_vpad_get_state();
+        payload[2] = state & 0xff;
+        payload[3] = state >> 8;
+        frame.len = 4;
+        frame.type = HTTPD_WS_TYPE_BINARY;
+        httpd_ws_send_frame(req, &frame);
+        return ESP_OK;
+    }
+
+    // ping/echo：回传浏览器时间戳，附最近一帧「收帧→置位」耗时（微秒）
+    if (frame.len >= 10 && payload[0] == 0xA5 && payload[1] == 0x5A)
+    {
+        memcpy(payload + 10, &ws_proc_us, sizeof(ws_proc_us));
+        frame.len = 14;
+        frame.type = HTTPD_WS_TYPE_BINARY;
+        httpd_ws_send_frame(req, &frame);
+        return ESP_OK;
+    }
+
     if (frame.len >= 2)
+    {
         rg_vpad_set_state(RG_VPAD_SRC_WS, payload[0] | ((uint32_t)payload[1] << 8));
+        ws_proc_us = (uint32_t)(esp_timer_get_time() - t0);
+    }
     return ESP_OK;
+}
+
+static esp_err_t vpad_ws_handler(httpd_req_t *req)
+{
+    return rg_vpad_ws_handle_frame(req);
 }
 
 // Launcher runs full webui on port 80; other apps get a minimal vpad server.
@@ -38,6 +95,7 @@ bool rg_vpad_ws_init(void)
         return true;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.task_priority = RG_TASK_PRIORITY_6;
     config.stack_size = 8192;
     config.server_port = 80;
     config.uri_match_fn = httpd_uri_match_wildcard;

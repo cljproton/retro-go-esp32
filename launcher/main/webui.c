@@ -43,21 +43,7 @@ static esp_err_t vpad_root_handler(httpd_req_t *req)
 
 static esp_err_t vpad_ws_handler(httpd_req_t *req)
 {
-    uint8_t payload[8] = {0};
-    httpd_ws_frame_t frame = {0};
-    frame.payload = payload;
-    frame.len = 0;
-
-    if (httpd_ws_recv_frame(req, &frame, sizeof(payload)) != ESP_OK)
-        return ESP_OK;
-
-    if (frame.len >= 2)
-    {
-        uint32_t state = payload[0] | ((uint32_t)payload[1] << 8);
-        rg_vpad_set_state(RG_VPAD_SRC_WS, state);
-    }
-
-    return ESP_OK;
+    return rg_vpad_ws_handle_frame(req);
 }
 #endif
 
@@ -570,6 +556,8 @@ void webui_start(void)
     config.uri_match_fn = httpd_uri_match_wildcard;
     // IDF 默认 httpd 任务栈仅 4096，处理 WebUI 请求易溢出导致 LoadProhibited
     config.stack_size = 16 * 1024;
+    // 提高优先级，避免 WebDAV/配网请求阻塞手柄帧处理
+    config.task_priority = RG_TASK_PRIORITY_6;
 
     esp_err_t err = httpd_start(&server, &config);
     if (err != ESP_OK)

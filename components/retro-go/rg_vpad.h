@@ -23,3 +23,8 @@ bool rg_vpad_ws_init(void);
 void rg_vpad_set_state(rg_vpad_src_t src, uint32_t state);
 void rg_vpad_pulse_key(uint32_t key);
 uint32_t rg_vpad_get_state(void);
+#ifdef RG_ENABLE_VPAD_WS
+#include <esp_http_server.h>
+// 供 launcher webui 与非 launcher 的最小 vpad 服务共用：TCP_NODELAY、ping/echo、按键置位
+esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req);
+#endif

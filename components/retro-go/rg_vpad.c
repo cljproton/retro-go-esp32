@@ -29,6 +29,10 @@ void rg_vpad_set_state(rg_vpad_src_t src, uint32_t state)
 {
     if ((unsigned)src < RG_VPAD_SRC_COUNT)
     {
+        // 短按的 press/release 可能落在游戏两次轮询之间，锁存新按下的键 100ms
+        uint32_t pressed = state & ~vpad_state[src];
+        if (pressed)
+            rg_vpad_pulse_key(pressed);
         vpad_state[src] = state;
         vpad_last_rx[src] = rg_system_timer();
     }

@@ -279,6 +279,8 @@ bool rg_network_init(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     TRY(esp_wifi_init(&cfg));
     TRY(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    // 手柄输入要求低延迟，关闭 Wi-Fi 省电（代价是功耗略增）
+    TRY(esp_wifi_set_ps(WIFI_PS_NONE));
 
     // Setup SNTP client but don't query it yet
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
