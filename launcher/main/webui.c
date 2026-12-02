@@ -383,6 +383,23 @@ static esp_err_t http_upload_handler(httpd_req_t *req)
 {
     char *filename = urldecode(req->uri);
     bool success = false;
+
+    // ROM 上传只写 /sd/roms/<平台>/<文件名>，避免任意路径写入
+    const char *rom_root = "/sd/roms/";
+    bool valid_root = filename && strncmp(filename, rom_root, strlen(rom_root)) == 0;
+    const char *rel = valid_root ? filename + strlen(rom_root) : NULL;
+    const char *slash = rel ? strrchr(rel, '/') : NULL;
+    if (!valid_root ||
+        !slash || slash == rel || strchr(slash + 1, '/') || strstr(rel, ".."))
+    {
+        RG_LOGW("Rejected upload path: %s", filename ? filename : "(null)");
+        if (filename)
+            free(filename);
+        httpd_resp_sendstr(req, "ERROR");
+        return ESP_FAIL;
+    }
+    rg_storage_mkdir(rg_dirname(filename));
+
     RG_LOGI("Receiving file: %s", filename);
 
     gui.http_lock = true;
