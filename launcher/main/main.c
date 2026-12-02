@@ -18,6 +18,10 @@
 
 #ifdef RG_ENABLE_NETWORKING
 #include "rg_network.h"
+#include "rg_cfg_nvs.h"
+#endif
+#ifdef RG_ENABLE_VPAD_WS
+#include "rg_webdav.h"
 #endif
 
 static rg_app_t *app;
@@ -214,7 +218,7 @@ static void retro_loop(void)
     rg_network_init();
 
     // Check if WiFi setup is done
-    bool wifi_setup_done = rg_settings_get_number(NS_APP, SETTING_WIFI_SETUP_DONE, false);
+    bool wifi_setup_done = rg_cfg_nvs_get_setup_done();
     if (!wifi_setup_done)
     {
         // Enter setup mode - start AP and webui
@@ -225,13 +229,31 @@ static void retro_loop(void)
         rg_network_wifi_set_config(&setup_config);
         rg_network_wifi_start();
         webui_start();
-        rg_gui_alert(_("WiFi Setup"), _("Connect to the 'RETRO-GO-SETUP' WiFi network and open http://192.168.4.1/ in a browser to configure WiFi."));
+        rg_gui_draw_message(_("WiFi Setup\n\nConnect to 'RETRO-GO-SETUP'\nhttp://192.168.4.1/\n\nB/Menu: continue without WiFi"));
+        while (!webui_reboot_pending())
+        {
+            if (rg_input_read_gamepad() & (RG_KEY_B | RG_KEY_MENU))
+                break;
+            rg_task_delay(200);
+        }
+        if (webui_reboot_pending())
+        {
+            webui_stop();
+            rg_system_restart();
+        }
     }
     else
     {
         // Normal mode - start STA and webui if enabled
         if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
             webui_start();
+#ifdef RG_ENABLE_VPAD_WS
+        {
+            char wd_url[512] = {0}, wd_user[64] = {0}, wd_pass[64] = {0};
+            if (rg_cfg_nvs_get_webdav(wd_url, sizeof(wd_url), wd_user, sizeof(wd_user), wd_pass, sizeof(wd_pass)))
+                rg_webdav_init(wd_url, wd_user[0] ? wd_user : NULL, wd_pass[0] ? wd_pass : NULL);
+        }
+#endif
     }
 #endif
 

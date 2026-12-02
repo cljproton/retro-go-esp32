@@ -35,6 +35,13 @@ macro(rg_setup_compile_options)
         component_compile_options(-DRG_ENABLE_NETWORKING)
     endif()
 
+    if(RG_ENABLE_VPAD)
+        component_compile_options(-DRG_ENABLE_VPAD=1)
+        if(RG_ENABLE_VPAD_WS)
+            component_compile_options(-DRG_ENABLE_VPAD_WS=1)
+        endif()
+    endif()
+
     if(RG_ENABLE_PROFILING)
         # Still debating whether -fno-inline is necessary or not...
         component_compile_options(-DRG_ENABLE_PROFILING -finstrument-functions)

@@ -52,4 +52,7 @@ void applications_init(void);
 void application_show_file_menu(retro_file_t *file, bool simplified);
 bool application_get_file_crc32(retro_file_t *file);
 bool application_path_to_file(const char *path, retro_file_t *out_file);
+const retro_app_t *application_find_platform(const char *short_name);
+const retro_app_t *application_guess_platform(const char *filename);
+size_t application_list_platforms(const retro_app_t ***out);
 void crc_cache_prebuild(void);

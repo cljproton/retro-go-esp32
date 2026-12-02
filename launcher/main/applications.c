@@ -502,6 +502,35 @@ bool application_path_to_file(const char *path, retro_file_t *file)
     return false;
 }
 
+const retro_app_t *application_find_platform(const char *short_name)
+{
+    if (!short_name) return NULL;
+    for (int i = 0; i < apps_count; i++)
+        if (apps[i]->available && strcmp(apps[i]->short_name, short_name) == 0)
+            return apps[i];
+    return NULL;
+}
+
+const retro_app_t *application_guess_platform(const char *filename)
+{
+    if (!filename) return NULL;
+    for (int i = 0; i < apps_count; i++)
+        if (apps[i]->available && rg_extension_match(filename, apps[i]->extensions))
+            return apps[i];
+    return NULL;
+}
+
+size_t application_list_platforms(const retro_app_t ***out)
+{
+    static const retro_app_t *list[24];
+    size_t n = 0;
+    for (int i = 0; i < apps_count && n < 24; i++)
+        if (apps[i]->available)
+            list[n++] = apps[i];
+    if (out) *out = list;
+    return n;
+}
+
 bool application_get_file_crc32(retro_file_t *file)
 {
     uint32_t crc_tmp = 0;

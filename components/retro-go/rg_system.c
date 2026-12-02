@@ -898,6 +898,11 @@ static void shutdown_cleanup(void)
     rg_input_wait_for_key(RG_KEY_ALL, 0, -1); // Wait for all keys to be released (boot is sensitive to GPIO0,32,33)
     rg_input_deinit();                        // Now we can shutdown input
     rg_i2c_deinit();                          // Must be after input, sound, and rtc
+#ifdef ESP_PLATFORM
+    rg_task_t *sysmon = rg_task_find("rg_sysmon");
+    if (sysmon && sysmon->handle)
+        vTaskSuspend((TaskHandle_t)sysmon->handle);
+#endif
     rg_display_deinit();                      // Do this very last to reduce flicker time
 }
 

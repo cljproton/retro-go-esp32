@@ -1,5 +1,6 @@
 #include "rg_system.h"
 #include "rg_network.h"
+#include "rg_cfg_nvs.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -94,72 +95,28 @@ static void network_event_handler(void *arg, esp_event_base_t event_base, int32_
 
 #define CFG_KEY(key, slot) ({snprintf(key_buffer, sizeof(key_buffer), "%s%d", key, slot); key_buffer;})
 
+#define SETTING_WIFI_STATIC_IP   "static_ip"
+#define SETTING_WIFI_GATEWAY     "gateway"
+#define SETTING_WIFI_NETMASK     "netmask"
+#define SETTING_WIFI_DNS1        "dns1"
+#define SETTING_WIFI_DNS2        "dns2"
+#define SETTING_WIFI_USE_STATIC  "use_static"
+
 bool rg_network_wifi_read_config(int slot, rg_wifi_config_t *out)
 {
-    if (slot < 0 || slot > 99)
-        return false;
-
-    rg_wifi_config_t config = {0};
-    char key_buffer[64] = {0};
-    char *ptr;
-
-    RG_LOGD("Looking for '%s' (slot %d)", CFG_KEY(SETTING_WIFI_SSID, slot), slot);
-
-    if ((ptr = rg_settings_get_string(NS_WIFI, CFG_KEY(SETTING_WIFI_SSID, slot), NULL)))
-        memccpy(config.ssid, ptr, 0, 32), free(ptr);
-    if ((ptr = rg_settings_get_string(NS_WIFI, CFG_KEY(SETTING_WIFI_PASSWORD, slot), NULL)))
-        memccpy(config.password, ptr, 0, 64), free(ptr);
-    config.channel = rg_settings_get_number(NS_WIFI, CFG_KEY(SETTING_WIFI_CHANNEL, slot), 0);
-    config.ap_mode = rg_settings_get_number(NS_WIFI, CFG_KEY(SETTING_WIFI_MODE, slot), 0);
-
-    if (!config.ssid[0] && slot == 0)
-    {
-        RG_LOGD("Looking for '%s' (slot %d)", SETTING_WIFI_SSID, slot);
-        if ((ptr = rg_settings_get_string(NS_WIFI, SETTING_WIFI_SSID, NULL)))
-            memccpy(config.ssid, ptr, 0, 32), free(ptr);
-        if ((ptr = rg_settings_get_string(NS_WIFI, SETTING_WIFI_PASSWORD, NULL)))
-            memccpy(config.password, ptr, 0, 64), free(ptr);
-        config.channel = rg_settings_get_number(NS_WIFI, SETTING_WIFI_CHANNEL, 0);
-        config.ap_mode = rg_settings_get_number(NS_WIFI, SETTING_WIFI_MODE, 0);
-    }
-
-    if (!config.ssid[0])
-        return false;
-
-    *out = config;
-    return true;
+    return rg_cfg_nvs_get_wifi(slot, out);
 }
 
 bool rg_network_wifi_write_config(int slot, const rg_wifi_config_t *config)
 {
-    if (slot < 0 || slot > 99 || !config)
-        return false;
-
     RG_LOGD("Writing config to slot %d", slot);
-
-    char key_buffer[64] = {0};
-    rg_settings_set_string(NS_WIFI, CFG_KEY(SETTING_WIFI_SSID, slot), config->ssid);
-    rg_settings_set_string(NS_WIFI, CFG_KEY(SETTING_WIFI_PASSWORD, slot), config->password);
-    rg_settings_set_number(NS_WIFI, CFG_KEY(SETTING_WIFI_CHANNEL, slot), config->channel);
-    rg_settings_set_number(NS_WIFI, CFG_KEY(SETTING_WIFI_MODE, slot), config->ap_mode);
-
-    return true;
+    return rg_cfg_nvs_set_wifi(slot, config);
 }
 
 bool rg_network_wifi_delete_config(int slot)
 {
-    if (slot < 0 || slot > 99)
-        return false;
-
     RG_LOGD("Deleting config in slot %d", slot);
-
-    char key_buffer[64] = {0};
-    rg_settings_delete(NS_WIFI, CFG_KEY(SETTING_WIFI_SSID, slot));
-    rg_settings_delete(NS_WIFI, CFG_KEY(SETTING_WIFI_PASSWORD, slot));
-    rg_settings_delete(NS_WIFI, CFG_KEY(SETTING_WIFI_CHANNEL, slot));
-    rg_settings_delete(NS_WIFI, CFG_KEY(SETTING_WIFI_MODE, slot));
-
-    return true;
+    return rg_cfg_nvs_del_wifi(slot);
 }
 
 bool rg_network_wifi_set_config(const rg_wifi_config_t *config)
@@ -209,6 +166,37 @@ bool rg_network_wifi_start(void)
         config.sta.channel = wifi_config.channel;
         TRY(esp_wifi_set_mode(WIFI_MODE_STA));
         TRY(esp_wifi_set_config(WIFI_IF_STA, &config));
+        
+        // Apply static IP if configured
+        if (wifi_config.use_static_ip && wifi_config.static_ip[0])
+        {
+            esp_netif_ip_info_t ip_info = {0};
+            esp_netif_str_to_ip4(wifi_config.static_ip, &ip_info.ip);
+            if (wifi_config.gateway[0]) esp_netif_str_to_ip4(wifi_config.gateway, &ip_info.gw);
+            if (wifi_config.netmask[0]) esp_netif_str_to_ip4(wifi_config.netmask, &ip_info.netmask);
+            else esp_netif_str_to_ip4("255.255.255.0", &ip_info.netmask);
+            
+            TRY(esp_netif_dhcpc_stop(netif));
+            TRY(esp_netif_set_ip_info(netif, &ip_info));
+            
+            if (wifi_config.dns1[0])
+            {
+                esp_netif_dns_info_t dns = {0};
+                esp_netif_str_to_ip4(wifi_config.dns1, &dns.ip.u_addr.ip4);
+                dns.ip.type = 0; // ESP_IPADDR_TYPE_V4
+                esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+            }
+            if (wifi_config.dns2[0])
+            {
+                esp_netif_dns_info_t dns = {0};
+                esp_netif_str_to_ip4(wifi_config.dns2, &dns.ip.u_addr.ip4);
+                dns.ip.type = 0; // ESP_IPADDR_TYPE_V4
+                esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &dns);
+            }
+            
+            RG_LOGI("Static IP configured: %s", wifi_config.static_ip);
+        }
+        
         TRY(esp_wifi_start());
     }
     return true;
@@ -298,11 +286,11 @@ bool rg_network_init(void)
     // esp_sntp_init();
 
     // Load the user's chosen config profile, if any
-    int slot = rg_settings_get_number(NS_WIFI, SETTING_WIFI_SLOT, 0);
+    int slot = rg_cfg_nvs_get_wifi_slot();
     rg_network_wifi_read_config(slot, &wifi_config);
 
     // Auto-start?
-    if (rg_settings_get_boolean(NS_WIFI, SETTING_WIFI_ENABLE, false))
+    if (rg_cfg_nvs_get_wifi_enable())
         rg_network_wifi_start();
 
     return true;

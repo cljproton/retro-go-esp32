@@ -12,6 +12,13 @@ typedef struct
     char password[64 + 1];
     int channel;
     bool ap_mode;
+    // Static IP configuration (optional)
+    char static_ip[16 + 1];
+    char gateway[16 + 1];
+    char netmask[16 + 1];
+    char dns1[16 + 1];
+    char dns2[16 + 1];
+    bool use_static_ip;
 } rg_wifi_config_t;
 
 typedef enum

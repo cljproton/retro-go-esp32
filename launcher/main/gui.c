@@ -2,6 +2,10 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef RG_ENABLE_NETWORKING
+#include <rg_network.h>
+#endif
+
 #include "applications.h"
 #include "gui.h"
 
@@ -471,6 +475,16 @@ void gui_draw_header(tab_t *tab, int offset)
         rg_gui_draw_image(LOGO_WIDTH + 1, offset + 8, 0, HEADER_HEIGHT - 8, false, tab->banner);
     else
         rg_gui_draw_text(LOGO_WIDTH + 8, offset + 8, 0, tab->desc, gui.theme->foreground, C_TRANSPARENT, RG_TEXT_BIGGER);
+
+#ifdef RG_ENABLE_NETWORKING
+    rg_network_t net = rg_network_get_info();
+    if (net.state == RG_NETWORK_CONNECTED && net.ip_addr[0])
+    {
+        char hint[40];
+        snprintf(hint, sizeof(hint), "http://%s/", net.ip_addr);
+        rg_gui_draw_text(LOGO_WIDTH + 8, 1, gui.width - LOGO_WIDTH - 12, hint, C_SNOW, C_BLACK, RG_TEXT_ALIGN_RIGHT);
+    }
+#endif
 }
 
 void gui_draw_tab_indicator(void)

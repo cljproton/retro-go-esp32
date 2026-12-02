@@ -2,9 +2,9 @@
 
 ## Build & flash
 - Always build via `python rg_tool.py ...`, never bare `idf.py` at repo root; needs ESP-IDF on PATH (IDF 4.4–6.1, releases pin 4.4.8; IDF 6.x drops overclocking and the internal DAC driver).
-- Always pass `--fatsize=4M` when building images that need the VFS partition; without it the packed image has no partition and the SD card mount fails later (error 0x105).
+- Always pass `--fatsize=8M` when building images that need the VFS partition; without it the packed image has no partition and the SD card mount fails later (error 0x105).
 - Changing a target `sdkconfig` requires `python rg_tool.py clean` before rebuild; flag/config changes are not detected automatically.
-- Prefer incremental builds: `python rg_tool.py --target=<target> build-img` (skips clean) or `run <app>` / `flash <app>` after first full flash to iterate quickly.
+- Prefer incremental builds: `python rg_tool.py --target=<target> build-img` (skips clean) or `run <app>` / `flash <app>` after first full flash to iterate quickly. Use `flash <app>` / `run <app>` for normal code changes — they rewrite only that app partition and preserve NVS/WiFi config and VFS; reserve full `install` for partition-table/`--fatsize`/multi-app layout changes.
 
 ## Targets & generated files
 - New target must be registered via `#elif defined(RG_TARGET_X)` in `components/retro-go/config.h` or it silently falls back to odroid-go.

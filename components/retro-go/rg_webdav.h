@@ -18,8 +18,16 @@ typedef struct
     size_t capacity;
 } rg_webdav_list_t;
 
+typedef enum
+{
+    RG_WEBDAV_DL_FAILED = 0,
+    RG_WEBDAV_DL_OK,
+    RG_WEBDAV_DL_SKIPPED,
+    RG_WEBDAV_DL_RESUMED,
+} rg_webdav_dl_result_t;
+
 bool rg_webdav_init(const char *url, const char *username, const char *password);
 void rg_webdav_deinit(void);
-bool rg_webdav_list(const char *path, rg_webdav_list_t *list);
-bool rg_webdav_download(const char *remote_path, const char *local_path);
+bool rg_webdav_list(const char *path, rg_webdav_list_t *list, size_t offset, size_t limit, size_t *total);
+rg_webdav_dl_result_t rg_webdav_download(const char *remote_path, const char *local_path, int64_t expected_size, bool force);
 void rg_webdav_list_free(rg_webdav_list_t *list);

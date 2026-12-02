@@ -1,4 +1,5 @@
 #include "rg_system.h"
+#include "rg_cfg_nvs.h"
 #include "rg_gui.h"
 
 #include <cJSON.h>
@@ -1865,8 +1866,8 @@ static rg_gui_event_t wifi_manage_slot_cb(rg_gui_option_t *option, rg_gui_event_
         switch (action)
         {
             case 1: // Connect
-                rg_settings_set_boolean(NS_WIFI, SETTING_WIFI_ENABLE, true);
-                rg_settings_set_number(NS_WIFI, SETTING_WIFI_SLOT, slot);
+                rg_cfg_nvs_set_wifi_enable(true);
+                rg_cfg_nvs_set_wifi_slot(slot);
                 wifi_toggle_interactive(true, slot);
                 break;
 
@@ -1937,7 +1938,8 @@ static rg_gui_event_t wifi_manage_networks_cb(rg_gui_option_t *option, rg_gui_ev
 
 static rg_gui_event_t wifi_profile_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
-    int slot = rg_settings_get_number(NS_WIFI, SETTING_WIFI_SLOT, -1);
+    int slot = rg_cfg_nvs_get_wifi_slot();
+    if (slot < 0) slot = -1;
     rg_wifi_config_t config;
     if (rg_network_wifi_read_config(slot, &config))
         sprintf(option->value, "%d - %s", slot, config.ssid);
@@ -1961,12 +1963,12 @@ static rg_gui_event_t wifi_access_point_cb(rg_gui_option_t *option, rg_gui_event
 
 static rg_gui_event_t wifi_enable_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
-    bool enabled = rg_settings_get_boolean(NS_WIFI, SETTING_WIFI_ENABLE, false);
+    bool enabled = rg_cfg_nvs_get_wifi_enable();
     if (event == RG_DIALOG_PREV || event == RG_DIALOG_NEXT || event == RG_DIALOG_ENTER)
     {
         enabled = !enabled;
-        rg_settings_set_boolean(NS_WIFI, SETTING_WIFI_ENABLE, enabled);
-        wifi_toggle_interactive(enabled, rg_settings_get_number(NS_WIFI, SETTING_WIFI_SLOT, -1));
+        rg_cfg_nvs_set_wifi_enable(enabled);
+        wifi_toggle_interactive(enabled, rg_cfg_nvs_get_wifi_slot());
         return RG_DIALOG_REDRAW;
     }
     strcpy(option->value, enabled ? _("On") : _("Off"));
