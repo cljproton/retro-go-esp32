@@ -7,6 +7,7 @@
 #define RG_VPAD_UDP_PORT 12345
 #define RG_VPAD_TIMEOUT_US 500000
 #define RG_VPAD_PULSE_US 100000
+#define RG_VPAD_MAX_PLAYERS 2
 
 typedef enum
 {
@@ -21,10 +22,14 @@ bool rg_vpad_udp_init(void);
 bool rg_vpad_ws_init(void);
 #endif
 void rg_vpad_set_state(rg_vpad_src_t src, uint32_t state);
+void rg_vpad_set_state_player(unsigned player, rg_vpad_src_t src, uint32_t state);
 void rg_vpad_pulse_key(uint32_t key);
+void rg_vpad_pulse_key_player(unsigned player, uint32_t key);
 uint32_t rg_vpad_get_state(void);
+uint32_t rg_vpad_get_state_player(unsigned player);
 #ifdef RG_ENABLE_VPAD_WS
 #include <esp_http_server.h>
 // 供 launcher webui 与非 launcher 的最小 vpad 服务共用：TCP_NODELAY、ping/echo、按键置位
 esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req);
+esp_err_t rg_vpad_ws_handle_frame_player(httpd_req_t *req, unsigned player);
 #endif

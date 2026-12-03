@@ -14,7 +14,7 @@
 - SoftAP Wi-Fi scan must run in `WIFI_MODE_APSTA`; pure `WIFI_MODE_AP` makes `esp_wifi_scan_start` return `ESP_ERR_NOT_SUPPORTED` during setup.
 - Default setup AP: SSID `RETRO-GO-SETUP`, IP `192.168.4.1`, WebUI at `http://192.168.4.1/`.
 - Audio (ES8311/IDF 6.x): use `esp_codec_dev` (vendored in `components/esp_codec_dev`) with `RG_I2S_NEW_DRIVER`; set `CONFIG_CODEC_ES8311_SUPPORT=y` and `CONFIG_CODEC_I2C_BACKWARD_COMPATIBLE=y` so esp_codec_dev shares rg_i2c's legacy I2C port. ES8311 8-bit I2C addr is `0x30` (7-bit `0x18<<1`).
-- Launcher CJK: `launcher/main/font_NotoSansSC12.c` is a generated bitmap fallback (Noto Sans CJK SC) for `c > 0x7F`; keep `__attribute__((used))` + a strong ref in launcher, else `--gc-sections` drops it. Full CJK makes launcher ~1.9M; with Bluepad32 enabled it can reach ~2.1M, so `rg_tool.py` launcher partition is 2304K. With 16MB flash, use `--fatsize=6912K` for full image installs.
+- Launcher CJK: `launcher/main/font_NotoSansSC12.c` is a generated bitmap fallback (Noto Sans CJK SC) for `c > 0x7F`; keep `__attribute__((used))` + a strong ref in launcher, else `--gc-sections` drops it. Full CJK makes launcher ~1.9M; with Bluepad32 enabled it can reach ~2.1M, so `rg_tool.py` launcher partition is 2304K. With 16MB flash, use `--fatsize=6656K` for full image installs.
 - Volume keys: `RG_KEY_VOLUP/VOLDOWN` exist; xingzhi-cube ADC1 CH1 is mapped to volume ± and handled globally in `rg_system_tick` (350ms initial, 150ms repeat, ±5%).
 
 ## Misc

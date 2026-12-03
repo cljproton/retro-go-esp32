@@ -102,10 +102,23 @@ void osd_vsync(void)
     drawFrame = (skipFrames == 0);
 }
 
+static inline uint8_t pce_buttons(uint32_t joystick)
+{
+    uint8_t buttons = 0;
+    if (joystick & RG_KEY_LEFT)   buttons |= JOY_LEFT;
+    if (joystick & RG_KEY_RIGHT)  buttons |= JOY_RIGHT;
+    if (joystick & RG_KEY_UP)     buttons |= JOY_UP;
+    if (joystick & RG_KEY_DOWN)   buttons |= JOY_DOWN;
+    if (joystick & RG_KEY_A)      buttons |= JOY_A;
+    if (joystick & RG_KEY_B)      buttons |= JOY_B;
+    if (joystick & RG_KEY_START)  buttons |= JOY_RUN;
+    if (joystick & RG_KEY_SELECT) buttons |= JOY_SELECT;
+    return buttons;
+}
+
 void osd_input_read(uint8_t joypads[8])
 {
     uint32_t joystick = rg_input_read_gamepad();
-    uint32_t buttons = 0;
 
     if (joystick & (RG_KEY_MENU|RG_KEY_OPTION))
     {
@@ -117,16 +130,8 @@ void osd_input_read(uint8_t joypads[8])
         emulationPaused = false;
     }
 
-    if (joystick & RG_KEY_LEFT)   buttons |= JOY_LEFT;
-    if (joystick & RG_KEY_RIGHT)  buttons |= JOY_RIGHT;
-    if (joystick & RG_KEY_UP)     buttons |= JOY_UP;
-    if (joystick & RG_KEY_DOWN)   buttons |= JOY_DOWN;
-    if (joystick & RG_KEY_A)      buttons |= JOY_A;
-    if (joystick & RG_KEY_B)      buttons |= JOY_B;
-    if (joystick & RG_KEY_START)  buttons |= JOY_RUN;
-    if (joystick & RG_KEY_SELECT) buttons |= JOY_SELECT;
-
-    joypads[0] = buttons;
+    joypads[0] = pce_buttons(joystick);
+    joypads[1] = pce_buttons(rg_input_read_gamepad_index(1));
 }
 
 static void audioTask(void *arg)

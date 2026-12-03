@@ -59,6 +59,7 @@ extern mapintf_t map192_intf;
 extern mapintf_t map193_intf;
 extern mapintf_t map194_intf;
 extern mapintf_t map195_intf;
+extern mapintf_t map198_intf;
 extern mapintf_t map206_intf;
 extern mapintf_t map228_intf;
 extern mapintf_t map229_intf;
@@ -124,6 +125,7 @@ static const mapintf_t *mappers[] =
     &map193_intf,
     &map194_intf,
     &map195_intf,
+    &map198_intf,
     &map206_intf,
     &map228_intf,
     &map229_intf,

@@ -960,6 +960,8 @@ const db_game_t games_database[] =
     ENTRY(0x2D2A7B46, SYS_NES_NTSC, 0, 32, 0, 8, 0, 0, 0, PPU_MIRROR_HORI, 0),
     ENTRY(0x2D2F91B8, SYS_FAMICOM, 1, 128, 128, 0, 0, 0, 0, PPU_MIRROR_HORI, 0),
     ENTRY(0x2D41EF92, SYS_NES_NTSC, 2, 128, 0, 8, 0, 0, 0, PPU_MIRROR_VERT, 2),
+    // 吞食天地2 汉化版: header says mapper 4, needs mapper 198 (MMC3-like with $4E/$4F fixed banks)
+    ENTRY(0x2D491322, SYS_NES_NTSC, 198, 1024, 0, 8, 8, 8, 1, PPU_MIRROR_VERT, 0),
     ENTRY(0x2D664D99, SYS_FAMICOM, 4, 512, 0, 8, 0, 0, 0, PPU_MIRROR_HORI, 0),
     ENTRY(0x2D69B08A, SYS_NES_NTSC, 4, 128, 256, 0, 0, 0, 0, PPU_MIRROR_HORI, 0),
     ENTRY(0x2D75C7A9, SYS_NES_NTSC, 1, 128, 128, 0, 0, 0, 0, PPU_MIRROR_HORI, 0),

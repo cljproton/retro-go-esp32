@@ -3,6 +3,8 @@
 #ifdef RG_ENABLE_VPAD
 #include "rg_vpad.h"
 #endif
+#include "rg_input_bt.h"
+#include "rg_cfg_nvs.h"
 
 #include <sys/time.h>
 #include <stdarg.h>
@@ -536,8 +538,16 @@ rg_app_t *rg_system_init(int sampleRate, const rg_handlers_t *handlers, void *_u
     if (app.bootFlags & RG_BOOT_ONCE)
         update_boot_config(RG_APP_LAUNCHER, NULL, NULL, 0);
 
-#ifdef RG_ENABLE_VPAD
+#if defined(RG_ENABLE_VPAD) || defined(RG_ENABLE_BLUEPAD32)
     rg_network_init();
+#endif
+#ifdef RG_ENABLE_BLUEPAD32
+    if (rg_cfg_nvs_get_setup_done())
+        rg_input_bt_init();
+    else
+        RG_LOGI("WiFi setup pending, Bluepad32 disabled");
+#endif
+#ifdef RG_ENABLE_VPAD
     rg_vpad_init();
 
     // 只在真正开机时显示一次，切换 app 属于软件重启，不重复显示

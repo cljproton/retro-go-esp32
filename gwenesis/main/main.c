@@ -275,6 +275,8 @@ void app_main(void)
     {
         joystick_old = joystick;
         joystick = rg_input_read_gamepad();
+        uint32_t joystick2 = rg_input_read_gamepad_index(1);
+        static uint32_t joystick2_old;
 
         if (joystick & (RG_KEY_MENU | RG_KEY_OPTION))
         {
@@ -283,14 +285,28 @@ void app_main(void)
             else
                 rg_gui_options_menu();
         }
-        else if (joystick != joystick_old)
+        else
         {
-            for (int i = 0; i < 8; i++)
+            if (joystick != joystick_old)
             {
-                if ((joystick & keymap[i]) == keymap[i])
-                    gwenesis_io_pad_press_button(0, i);
-                else
-                    gwenesis_io_pad_release_button(0, i);
+                for (int i = 0; i < 8; i++)
+                {
+                    if ((joystick & keymap[i]) == keymap[i])
+                        gwenesis_io_pad_press_button(0, i);
+                    else
+                        gwenesis_io_pad_release_button(0, i);
+                }
+            }
+            if (joystick2 != joystick2_old)
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    if ((joystick2 & keymap[i]) == keymap[i])
+                        gwenesis_io_pad_press_button(1, i);
+                    else
+                        gwenesis_io_pad_release_button(1, i);
+                }
+                joystick2_old = joystick2;
             }
         }
 

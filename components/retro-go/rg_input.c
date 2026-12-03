@@ -61,8 +61,10 @@ static rg_keymap_serial_t keymap_serial[] = RG_GAMEPAD_SERIAL_MAP;
 #ifdef RG_GAMEPAD_VIRT_MAP
 static rg_keymap_virt_t keymap_virt[] = RG_GAMEPAD_VIRT_MAP;
 #endif
+#define RG_GAMEPAD_PLAYERS 2
+
 static bool input_task_running = false;
-static uint32_t gamepad_state = -1; // _Atomic
+static uint32_t gamepad_state[RG_GAMEPAD_PLAYERS] = {[0] = -1, [1] = 0};
 static uint32_t gamepad_mapped = 0;
 static rg_battery_t battery_state = {0};
 
@@ -273,9 +275,9 @@ static void input_task(void *arg)
         if (rg_input_read_gamepad_raw(&state))
         {
 #ifdef RG_ENABLE_VPAD
-            state |= rg_vpad_get_state();
+            state |= rg_vpad_get_state_player(0);
 #endif
-            state |= rg_input_bt_get_state();
+            state |= rg_input_bt_get_state(0);
             for (int i = 0; i < RG_KEY_COUNT; ++i)
             {
                 uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
@@ -290,7 +292,12 @@ static void input_task(void *arg)
                     local_gamepad_state &= ~(1 << i); // Released
                 }
             }
-            gamepad_state = local_gamepad_state;
+            gamepad_state[0] = local_gamepad_state;
+            uint32_t p2 = rg_input_bt_get_state(1);
+#ifdef RG_ENABLE_VPAD
+            p2 |= rg_vpad_get_state_player(1);
+#endif
+            gamepad_state[1] = p2;
         }
 
         if (rg_system_timer() >= next_battery_update)
@@ -311,7 +318,8 @@ static void input_task(void *arg)
     }
 
     input_task_running = false;
-    gamepad_state = -1;
+    gamepad_state[0] = (uint32_t)-1;
+    gamepad_state[1] = 0;
 }
 
 void rg_input_init(void)
@@ -458,13 +466,18 @@ void rg_input_init(void)
     // The first read returns bogus data in some drivers, waste it.
     rg_input_read_gamepad_raw(NULL);
 
-    rg_input_bt_init();
+    // BT init deferred to rg_system_init based on WiFi setup state
+#if RG_ENABLE_BLUEPAD32
+    gamepad_mapped |= RG_KEY_UP | RG_KEY_RIGHT | RG_KEY_DOWN | RG_KEY_LEFT |
+                      RG_KEY_SELECT | RG_KEY_START | RG_KEY_MENU | RG_KEY_OPTION |
+                      RG_KEY_A | RG_KEY_B | RG_KEY_X | RG_KEY_Y | RG_KEY_L | RG_KEY_R;
+#endif
 
     // Start background polling
     rg_task_create("rg_input", &input_task, NULL, 3 * 1024, RG_TASK_PRIORITY_6, 1);
-    while (gamepad_state == -1)
+    while (gamepad_state[0] == (uint32_t)-1)
         rg_task_yield();
-    RG_LOGI("Input ready. state=" PRINTF_BINARY_16 "\n", PRINTF_BINVAL_16(gamepad_state));
+    RG_LOGI("Input ready. state=" PRINTF_BINARY_16 "\n", PRINTF_BINVAL_16(gamepad_state[0]));
 }
 
 void rg_input_deinit(void)
@@ -482,10 +495,17 @@ bool rg_input_key_is_present(rg_key_t mask)
 
 uint32_t rg_input_read_gamepad(void)
 {
+    return rg_input_read_gamepad_index(0);
+}
+
+uint32_t rg_input_read_gamepad_index(unsigned index)
+{
 #ifdef RG_TARGET_SDL2
     SDL_PumpEvents();
 #endif
-    return gamepad_state;
+    if (index >= RG_GAMEPAD_PLAYERS)
+        return 0;
+    return gamepad_state[index];
 }
 
 bool rg_input_key_is_pressed(rg_key_t mask)

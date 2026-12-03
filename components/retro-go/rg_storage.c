@@ -184,6 +184,26 @@ void rg_storage_init(void)
 
     disk_mounted = !error_code;
 
+#if defined(RG_STORAGE_FLASH_PARTITION)
+    if (disk_mounted)
+    {
+        if (mkdir(RG_STORAGE_ROOT "/.rg_wtest", 0777) != 0 && errno == EACCES)
+        {
+            RG_LOGW("VFS not writable, reformatting...");
+            esp_vfs_fat_spiflash_unmount(RG_STORAGE_ROOT, wl_handle);
+            wl_handle = WL_INVALID_HANDLE;
+            esp_vfs_fat_spiflash_format_rw_wl(RG_STORAGE_ROOT, RG_STORAGE_FLASH_PARTITION);
+            esp_vfs_fat_mount_config_t mount_config2 = {.format_if_mount_failed = true, .max_files = 4};
+            error_code = (int)esp_vfs_fat_spiflash_mount(RG_STORAGE_ROOT, RG_STORAGE_FLASH_PARTITION, &mount_config2, &wl_handle);
+            disk_mounted = !error_code;
+        }
+        else
+        {
+            rmdir(RG_STORAGE_ROOT "/.rg_wtest");
+        }
+    }
+#endif
+
     if (disk_mounted)
         RG_LOGI("Storage mounted at %s.", RG_STORAGE_ROOT);
     else
@@ -257,7 +277,8 @@ bool rg_storage_mkdir(const char *dir)
             *p = 0;
             if (strlen(temp) > 0)
             {
-                mkdir(temp, 0777);
+                if (mkdir(temp, 0777) != 0 && errno != EEXIST)
+                    RG_LOGW("mkdir parent failed: %s errno=%d", temp, errno);
             }
             *p = '/';
             while (*(p + 1) == '/')
@@ -270,6 +291,10 @@ bool rg_storage_mkdir(const char *dir)
     if (mkdir(dir, 0777) == 0)
         return true;
 
+    if (errno == EEXIST)
+        return true;
+
+    RG_LOGW("mkdir failed: %s errno=%d", dir, errno);
     return false;
 }
 

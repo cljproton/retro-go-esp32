@@ -32,6 +32,7 @@
 #include "rg_webdav.h"
 #include "rg_vpad.h"
 #include "vpad.html.h"
+#include "vpad2.html.h"
 
 static esp_err_t vpad_root_handler(httpd_req_t *req)
 {
@@ -41,9 +42,22 @@ static esp_err_t vpad_root_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+static esp_err_t vpad2_root_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_send(req, (const char *)vpad2_html_gz, vpad2_html_gz_len);
+    return ESP_OK;
+}
+
 static esp_err_t vpad_ws_handler(httpd_req_t *req)
 {
-    return rg_vpad_ws_handle_frame(req);
+    return rg_vpad_ws_handle_frame_player(req, 0);
+}
+
+static esp_err_t vpad2_ws_handler(httpd_req_t *req)
+{
+    return rg_vpad_ws_handle_frame_player(req, 1);
 }
 #endif
 
@@ -290,6 +304,27 @@ static esp_err_t http_api_handler(httpd_req_t *req)
             cJSON_AddNumberToObject(response, "total", (double)total);
         }
     }
+    else if (strcmp(cmd, "webdav_search") == 0)
+    {
+        size_t max_results = arg3[0] ? (size_t)atoi(arg3) : 200;
+        rg_webdav_list_t list;
+        if (rg_webdav_search(arg1, arg2, &list, max_results, 64))
+        {
+            cJSON *array = cJSON_AddArrayToObject(response, "entries");
+            for (size_t i = 0; i < list.count; ++i)
+            {
+                cJSON *obj = cJSON_CreateObject();
+                cJSON_AddStringToObject(obj, "name", list.entries[i].name);
+                cJSON_AddStringToObject(obj, "href", list.entries[i].href);
+                cJSON_AddBoolToObject(obj, "is_dir", list.entries[i].is_dir);
+                cJSON_AddNumberToObject(obj, "size", list.entries[i].size);
+                cJSON_AddItemToArray(array, obj);
+            }
+            cJSON_AddNumberToObject(response, "total", (double)list.count);
+            rg_webdav_list_free(&list);
+            success = true;
+        }
+    }
     else if (strcmp(cmd, "webdav_platforms") == 0)
     {
         const retro_app_t **plats = NULL;
@@ -333,7 +368,9 @@ static esp_err_t http_api_handler(httpd_req_t *req)
                 goto webdav_dl_done;
             }
             rg_storage_mkdir(plat->paths.roms);
-            snprintf(local_path, sizeof(local_path), "%s/%s", plat->paths.roms, basename);
+            char *decoded_name = urldecode(basename);
+            snprintf(local_path, sizeof(local_path), "%s/%s", plat->paths.roms, decoded_name ? decoded_name : basename);
+            free(decoded_name);
         }
 
         cJSON_AddStringToObject(response, "path", local_path);
@@ -398,16 +435,18 @@ static esp_err_t http_upload_handler(httpd_req_t *req)
         httpd_resp_sendstr(req, "ERROR");
         return ESP_FAIL;
     }
-    rg_storage_mkdir(rg_dirname(filename));
-
-    RG_LOGI("Receiving file: %s", filename);
+    bool dir_ok = rg_storage_mkdir(rg_dirname(filename));
+    RG_LOGI("Receiving file: %s (dir_ok=%d)", filename, (int)dir_ok);
 
     gui.http_lock = true;
     rg_task_delay(100);
 
     FILE *fp = fopen(filename, "wb");
     if (!fp)
+    {
+        RG_LOGE("fopen failed: errno=%d", errno);
         goto _done;
+    }
 
     size_t received = 0;
 
@@ -571,6 +610,7 @@ void webui_start(void)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
+    config.max_uri_handlers = 24;
     // IDF 默认 httpd 任务栈仅 4096，处理 WebUI 请求易溢出导致 LoadProhibited
     config.stack_size = 16 * 1024;
     // 提高优先级，避免 WebDAV/配网请求阻塞手柄帧处理
@@ -603,11 +643,23 @@ void webui_start(void)
         .method    = HTTP_GET,
         .handler   = vpad_root_handler,
     });
+    httpd_register_uri_handler(server, &(httpd_uri_t){
+        .uri       = "/vpad2",
+        .method    = HTTP_GET,
+        .handler   = vpad2_root_handler,
+    });
 
     httpd_register_uri_handler(server, &(httpd_uri_t){
         .uri       = "/vpad/ws",
         .method    = HTTP_GET,
         .handler   = vpad_ws_handler,
+        .user_ctx  = NULL,
+        .is_websocket = true,
+    });
+    httpd_register_uri_handler(server, &(httpd_uri_t){
+        .uri       = "/vpad2/ws",
+        .method    = HTTP_GET,
+        .handler   = vpad2_ws_handler,
         .user_ctx  = NULL,
         .is_websocket = true,
     });

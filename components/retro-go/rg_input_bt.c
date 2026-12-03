@@ -11,9 +11,18 @@
 #include <btstack_run_loop.h>
 #include <btstack_stdio_esp32.h>
 #include <uni.h>
+#include <bt/uni_bt.h>
 
-static atomic_uint_least32_t bt_gamepad_state = 0;
-static atomic_bool bt_connected = false;
+typedef struct {
+    atomic_uintptr_t device;
+    atomic_uint_least32_t state;
+    atomic_bool connected;
+    char name[32];
+} bt_slot_t;
+
+static bt_slot_t slots[RG_BT_GAMEPAD_MAX];
+static atomic_bool bt_scanning = false;
+static atomic_bool bt_ready = false;
 
 static inline uint32_t map_gamepad(const uni_gamepad_t *gp)
 {
@@ -32,9 +41,40 @@ static inline uint32_t map_gamepad(const uni_gamepad_t *gp)
     if (gp->misc_buttons & MISC_BUTTON_START)  state |= RG_KEY_START;
     if (gp->misc_buttons & MISC_BUTTON_SELECT) state |= RG_KEY_SELECT;
     if (gp->misc_buttons & MISC_BUTTON_HOME)   state |= RG_KEY_MENU;
-    // Thumb/stick press as OPTION fallback
     if (gp->buttons & BUTTON_THUMB_L) state |= RG_KEY_OPTION;
     return state;
+}
+
+static int slot_for_device(uni_hid_device_t *d)
+{
+    uintptr_t p = (uintptr_t)d;
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+        if (atomic_load(&slots[i].device) == p)
+            return i;
+    return -1;
+}
+
+static int assign_slot(uni_hid_device_t *d)
+{
+    uintptr_t p = (uintptr_t)d;
+    int slot = slot_for_device(d);
+    if (slot >= 0) return slot;
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+    {
+        uintptr_t expected = 0;
+        if (atomic_compare_exchange_strong(&slots[i].device, &expected, p))
+            return i;
+    }
+    return -1;
+}
+
+static void clear_slot(int slot)
+{
+    if (slot < 0 || slot >= RG_BT_GAMEPAD_MAX) return;
+    atomic_store(&slots[slot].state, 0);
+    atomic_store(&slots[slot].connected, false);
+    atomic_store(&slots[slot].device, 0);
+    slots[slot].name[0] = 0;
 }
 
 static void platform_init(int argc, const char **argv)
@@ -47,8 +87,10 @@ static void platform_init(int argc, const char **argv)
 static void platform_on_init_complete(void)
 {
     RG_LOGI("Bluepad32 init complete, starting scan/autoconnect");
+    atomic_store(&bt_ready, true);
+    atomic_store(&bt_scanning, true);
+    uni_bt_enable_new_connections_unsafe(true);
     uni_bt_start_scanning_and_autoconnect_unsafe();
-    uni_bt_allow_incoming_connections(true);
 }
 
 static uni_error_t platform_on_device_discovered(bd_addr_t addr, const char *name, uint16_t cod, uint8_t rssi)
@@ -59,35 +101,53 @@ static uni_error_t platform_on_device_discovered(bd_addr_t addr, const char *nam
 
 static void platform_on_device_connected(uni_hid_device_t *d)
 {
-    ARG_UNUSED(d);
-    RG_LOGI("Bluepad32 device connected");
+    int slot = assign_slot(d);
+    RG_LOGI("Bluepad32 device connected: %p slot=%d", d, slot);
 }
 
 static void platform_on_device_disconnected(uni_hid_device_t *d)
 {
-    ARG_UNUSED(d);
-    atomic_store(&bt_gamepad_state, 0);
-    atomic_store(&bt_connected, false);
-    RG_LOGI("Bluepad32 device disconnected");
+    int slot = slot_for_device(d);
+    RG_LOGI("Bluepad32 device disconnected: %p slot=%d", d, slot);
+    clear_slot(slot);
+    if (atomic_load(&bt_ready)) {
+        atomic_store(&bt_scanning, true);
+        uni_bt_start_scanning_and_autoconnect_safe();
+    }
 }
 
 static uni_error_t platform_on_device_ready(uni_hid_device_t *d)
 {
-    RG_LOGI("Bluepad32 device ready: %p", d);
-    atomic_store(&bt_connected, true);
+    int slot = assign_slot(d);
+    if (slot < 0)
+    {
+        RG_LOGW("Bluepad32 no free slot for %p", d);
+        return UNI_ERROR_NO_SLOTS;
+    }
+    atomic_store(&slots[slot].connected, true);
+    const char *name = (d && d->name[0]) ? d->name : "Gamepad";
+    snprintf(slots[slot].name, sizeof(slots[slot].name), "%.31s", name);
+    RG_LOGI("Bluepad32 device ready: %p slot=%d name=%s", d, slot, slots[slot].name);
     if (d && d->report_parser.set_player_leds)
-        d->report_parser.set_player_leds(d, 0x01);
+        d->report_parser.set_player_leds(d, (uint8_t)(1 << slot));
+    int connected = 0;
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+        if (atomic_load(&slots[i].connected)) connected++;
+    if (connected >= RG_BT_GAMEPAD_MAX) {
+        uni_bt_stop_scanning_safe();
+        atomic_store(&bt_scanning, false);
+    }
     return UNI_ERROR_SUCCESS;
 }
 
 static void platform_on_controller_data(uni_hid_device_t *d, uni_controller_t *ctl)
 {
-    ARG_UNUSED(d);
-    if (!ctl) return;
-    if (ctl->klass == UNI_CONTROLLER_CLASS_GAMEPAD)
-        atomic_store(&bt_gamepad_state, map_gamepad(&ctl->gamepad));
-    else if (ctl->klass == UNI_CONTROLLER_CLASS_BALANCE_BOARD)
+    if (!ctl || ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD)
         return;
+    int slot = slot_for_device(d);
+    if (slot < 0) slot = assign_slot(d);
+    if (slot < 0) return;
+    atomic_store(&slots[slot].state, map_gamepad(&ctl->gamepad));
 }
 
 static const uni_property_t *platform_get_property(uni_property_idx_t idx)
@@ -139,23 +199,69 @@ void rg_input_bt_init(void)
     static bool initialized = false;
     if (initialized) return;
     initialized = true;
-    RG_LOGI("Initializing Bluepad32...");
-    rg_task_create("rg_btpad", &bt_task, NULL, 4 * 1024, RG_TASK_PRIORITY_5, 1);
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+    {
+        atomic_store(&slots[i].device, 0);
+        atomic_store(&slots[i].state, 0);
+        atomic_store(&slots[i].connected, false);
+        slots[i].name[0] = 0;
+    }
+    RG_LOGI("Initializing Bluepad32 (max %d)...", RG_BT_GAMEPAD_MAX);
+    rg_task_create("rg_btpad", &bt_task, NULL, 4 * 1024, RG_TASK_PRIORITY_4, 1);
 }
 
 void rg_input_bt_deinit(void)
 {
-    // Bluepad32/BTstack does not support clean deinit; keep task alive.
 }
 
-uint32_t rg_input_bt_get_state(void)
+uint32_t rg_input_bt_get_state(int index)
 {
-    return atomic_load(&bt_gamepad_state);
+    if (index < 0 || index >= RG_BT_GAMEPAD_MAX) return 0;
+    return (uint32_t)atomic_load(&slots[index].state);
 }
 
-bool rg_input_bt_is_connected(void)
+bool rg_input_bt_is_connected(int index)
 {
-    return atomic_load(&bt_connected);
+    if (index < 0 || index >= RG_BT_GAMEPAD_MAX) return false;
+    return atomic_load(&slots[index].connected);
+}
+
+void rg_input_bt_get_status(rg_bt_status_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->enabled = atomic_load(&bt_ready);
+    out->scanning = atomic_load(&bt_scanning);
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+    {
+        if (atomic_load(&slots[i].connected))
+        {
+            out->connected++;
+            snprintf(out->devices[i], sizeof(out->devices[i]), "%s", slots[i].name[0] ? slots[i].name : "Gamepad");
+        }
+    }
+}
+
+void rg_input_bt_start_scan(void)
+{
+    if (!atomic_load(&bt_ready)) return;
+    atomic_store(&bt_scanning, true);
+    uni_bt_start_scanning_and_autoconnect_safe();
+}
+
+void rg_input_bt_stop_scan(void)
+{
+    if (!atomic_load(&bt_ready)) return;
+    atomic_store(&bt_scanning, false);
+    uni_bt_stop_scanning_safe();
+}
+
+void rg_input_bt_forget_devices(void)
+{
+    if (!atomic_load(&bt_ready)) return;
+    for (int i = 0; i < RG_BT_GAMEPAD_MAX; ++i)
+        clear_slot(i);
+    uni_bt_del_keys_safe();
 }
 
 #endif

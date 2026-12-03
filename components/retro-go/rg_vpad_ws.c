@@ -11,11 +11,11 @@
 #endif
 #include <string.h>
 #include "vpad.html.h"
+#include "vpad2.html.h"
 
 static httpd_handle_t vpad_server;
-static int ws_fd = -1;
 static bool ws_nodelay = true;
-static uint32_t ws_proc_us;
+static uint32_t ws_proc_us[RG_VPAD_MAX_PLAYERS];
 
 static esp_err_t vpad_root_handler(httpd_req_t *req)
 {
@@ -25,16 +25,21 @@ static esp_err_t vpad_root_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
+static esp_err_t vpad2_root_handler(httpd_req_t *req)
 {
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_send(req, (const char *)vpad2_html_gz, vpad2_html_gz_len);
+    return ESP_OK;
+}
+
+esp_err_t rg_vpad_ws_handle_frame_player(httpd_req_t *req, unsigned player)
+{
+    if (player >= RG_VPAD_MAX_PLAYERS) player = 0;
     int64_t t0 = esp_timer_get_time();
     int fd = httpd_req_to_sockfd(req);
-    if (fd != ws_fd)
-    {
-        ws_fd = fd;
-        int nodelay = ws_nodelay;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-    }
+    int nodelay = ws_nodelay;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
     uint8_t payload[16] = {0};
     httpd_ws_frame_t frame = {.payload = payload};
@@ -45,7 +50,7 @@ esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
     if (frame.len >= 4 && payload[0] == 0xA5 && payload[1] == 0x5C)
     {
         ws_nodelay = payload[2] != 0;
-        int nodelay = ws_nodelay;
+        nodelay = ws_nodelay;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 #ifdef RG_ENABLE_NETWORKING
         esp_wifi_set_ps(payload[3] ? WIFI_PS_MAX_MODEM : WIFI_PS_NONE);
@@ -56,7 +61,7 @@ esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
     // 状态回读：验证短按锁存是否生效
     if (frame.len >= 2 && payload[0] == 0xA5 && payload[1] == 0x5B)
     {
-        uint32_t state = rg_vpad_get_state();
+        uint32_t state = rg_vpad_get_state_player(player);
         payload[2] = state & 0xff;
         payload[3] = state >> 8;
         frame.len = 4;
@@ -68,7 +73,7 @@ esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
     // ping/echo：回传浏览器时间戳，附最近一帧「收帧→置位」耗时（微秒）
     if (frame.len >= 10 && payload[0] == 0xA5 && payload[1] == 0x5A)
     {
-        memcpy(payload + 10, &ws_proc_us, sizeof(ws_proc_us));
+        memcpy(payload + 10, &ws_proc_us[player], sizeof(ws_proc_us[player]));
         frame.len = 14;
         frame.type = HTTPD_WS_TYPE_BINARY;
         httpd_ws_send_frame(req, &frame);
@@ -77,15 +82,25 @@ esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
 
     if (frame.len >= 2)
     {
-        rg_vpad_set_state(RG_VPAD_SRC_WS, payload[0] | ((uint32_t)payload[1] << 8));
-        ws_proc_us = (uint32_t)(esp_timer_get_time() - t0);
+        rg_vpad_set_state_player(player, RG_VPAD_SRC_WS, payload[0] | ((uint32_t)payload[1] << 8));
+        ws_proc_us[player] = (uint32_t)(esp_timer_get_time() - t0);
     }
     return ESP_OK;
 }
 
+esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
+{
+    return rg_vpad_ws_handle_frame_player(req, 0);
+}
+
 static esp_err_t vpad_ws_handler(httpd_req_t *req)
 {
-    return rg_vpad_ws_handle_frame(req);
+    return rg_vpad_ws_handle_frame_player(req, 0);
+}
+
+static esp_err_t vpad2_ws_handler(httpd_req_t *req)
+{
+    return rg_vpad_ws_handle_frame_player(req, 1);
 }
 
 // Launcher runs full webui on port 80; other apps get a minimal vpad server.
@@ -112,6 +127,10 @@ bool rg_vpad_ws_init(void)
         .uri = "/vpad", .method = HTTP_GET, .handler = vpad_root_handler});
     httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
         .uri = "/vpad/ws", .method = HTTP_GET, .handler = vpad_ws_handler, .is_websocket = true});
+    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
+        .uri = "/vpad2", .method = HTTP_GET, .handler = vpad2_root_handler});
+    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
+        .uri = "/vpad2/ws", .method = HTTP_GET, .handler = vpad2_ws_handler, .is_websocket = true});
     httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
         .uri = "/ws", .method = HTTP_GET, .handler = vpad_ws_handler, .is_websocket = true});
 

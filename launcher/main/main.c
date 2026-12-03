@@ -15,6 +15,7 @@
 #include "gui.h"
 #include "webui.h"
 #include "updater.h"
+#include "rg_input_bt.h"
 
 #ifdef RG_ENABLE_NETWORKING
 #include "rg_network.h"
@@ -185,6 +186,80 @@ static rg_gui_event_t webui_switch_cb(rg_gui_option_t *option, rg_gui_event_t ev
 }
 #endif
 
+#if RG_ENABLE_BLUEPAD32
+static rg_gui_event_t bt_status_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    rg_bt_status_t st;
+    rg_input_bt_get_status(&st);
+    if (option->arg == 0)
+        snprintf(option->value, sizeof(option->value), "%s, %d connected", st.scanning ? "Scanning" : "Idle", st.connected);
+    else if (option->arg >= 1 && option->arg <= RG_BT_GAMEPAD_MAX)
+    {
+        int idx = option->arg - 1;
+        if (st.devices[idx][0])
+            snprintf(option->value, sizeof(option->value), "P%d: %s", idx + 1, st.devices[idx]);
+        else
+            snprintf(option->value, sizeof(option->value), "P%d: -", idx + 1);
+    }
+    option->flags = RG_DIALOG_FLAG_DISABLED;
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_scan_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_ENTER)
+    {
+        rg_input_bt_start_scan();
+        rg_gui_alert("Bluetooth", "Scanning/autoconnect enabled. Put gamepad in pairing mode.");
+        return RG_DIALOG_REDRAW;
+    }
+    strcpy(option->value, "");
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_stop_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_ENTER)
+    {
+        rg_input_bt_stop_scan();
+        return RG_DIALOG_REDRAW;
+    }
+    strcpy(option->value, "");
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bt_forget_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_ENTER && rg_gui_confirm("Bluetooth", "Forget paired devices?", true))
+    {
+        rg_input_bt_forget_devices();
+        return RG_DIALOG_REDRAW;
+    }
+    strcpy(option->value, "");
+    return RG_DIALOG_VOID;
+}
+
+static rg_gui_event_t bluetooth_cb(rg_gui_option_t *option, rg_gui_event_t event)
+{
+    if (event == RG_DIALOG_ENTER)
+    {
+        const rg_gui_option_t options[] = {
+            {0, "Status", "-", RG_DIALOG_FLAG_DISABLED, &bt_status_cb},
+            {1, "Slot 1", "-", RG_DIALOG_FLAG_DISABLED, &bt_status_cb},
+            {2, "Slot 2", "-", RG_DIALOG_FLAG_DISABLED, &bt_status_cb},
+            {0, "Start scan", "", RG_DIALOG_FLAG_NORMAL, &bt_scan_cb},
+            {0, "Stop scan", "", RG_DIALOG_FLAG_NORMAL, &bt_stop_cb},
+            {0, "Forget devices", "", RG_DIALOG_FLAG_NORMAL, &bt_forget_cb},
+            RG_DIALOG_END,
+        };
+        rg_gui_dialog(option->label, options, 0);
+        return RG_DIALOG_REDRAW;
+    }
+    strcpy(option->value, "");
+    return RG_DIALOG_VOID;
+}
+#endif
+
 static rg_gui_event_t prebuild_cache_cb(rg_gui_option_t *option, rg_gui_event_t event)
 {
     if (event == RG_DIALOG_ENTER)
@@ -241,6 +316,9 @@ static void retro_loop(void)
             webui_stop();
             rg_system_restart();
         }
+#ifdef RG_ENABLE_BLUEPAD32
+        rg_input_bt_init();
+#endif
     }
     else
     {
@@ -468,6 +546,9 @@ static void options_handler(rg_gui_option_t *dest)
         {0, _("Hide tabs"),    "-", RG_DIALOG_FLAG_NORMAL, &toggle_tabs_cb},
         #ifdef RG_ENABLE_NETWORKING
         {0, _("File server"),  "-", RG_DIALOG_FLAG_NORMAL, &webui_switch_cb},
+        #endif
+        #if RG_ENABLE_BLUEPAD32
+        {0, "Bluetooth gamepads", "", RG_DIALOG_FLAG_NORMAL, &bluetooth_cb},
         #endif
         {0, _("Startup app"),  "-", RG_DIALOG_FLAG_NORMAL, &startup_app_cb},
         RG_DIALOG_END,

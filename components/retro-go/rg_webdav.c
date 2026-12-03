@@ -71,7 +71,7 @@ static int webdav_request(const char *method, const char *path, bool propfind, c
         .method = (strcmp(method, "GET") == 0) ? HTTP_METHOD_GET : (strcmp(method, "PROPFIND") == 0) ? HTTP_METHOD_PROPFIND : HTTP_METHOD_MKCOL,
         .event_handler = webdav_http_event_handler,
         .user_data = sink,
-        .timeout_ms = 30000,
+        .timeout_ms = 90000,
     };
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
@@ -155,7 +155,6 @@ bool rg_webdav_list(const char *path, rg_webdav_list_t *list, size_t offset, siz
                           "<D:displayname/>"
                           "<D:resourcetype/>"
                           "<D:getcontentlength/>"
-                          "<D:getlastmodified/>"
                           "</D:prop>"
                           "</D:propfind>";
 
@@ -310,6 +309,99 @@ rg_webdav_dl_result_t rg_webdav_download(const char *remote_path, const char *lo
     }
 
     return resume ? RG_WEBDAV_DL_RESUMED : RG_WEBDAV_DL_OK;
+}
+
+
+bool rg_webdav_search(const char *root, const char *keyword, rg_webdav_list_t *out, size_t max_results, size_t max_dirs)
+{
+    if (!webdav_initialized || !root || !keyword || !out) return false;
+    if (max_results == 0) max_results = 200;
+    if (max_dirs == 0) max_dirs = 64;
+
+    out->entries = NULL; out->count = 0; out->capacity = 0;
+
+    typedef struct { char *path; } wdir_t;
+    wdir_t *stack = malloc(max_dirs * sizeof(wdir_t));
+    if (!stack) return false;
+    for (size_t i = 0; i < max_dirs; i++) stack[i].path = NULL;
+    size_t top = 0;
+    size_t dirs_scanned = 0;
+
+    // push root
+    if (top < max_dirs) { stack[top++].path = strdup(root); if (!stack[top-1].path) { free(stack); return false; } }
+
+    char *kw = strdup(keyword);
+    if (!kw) { free(stack); return false; }
+    // tolower
+    for (char *k = kw; *k; k++) { if (*k >= 'A' && *k <= 'Z') *k = *k + 32; }
+
+    while (top > 0 && dirs_scanned < max_dirs && out->count < max_results)
+    {
+        top--;
+        char *cur = stack[top].path; stack[top].path = NULL;
+        if (!cur) continue;
+        dirs_scanned++;
+
+        rg_webdav_list_t lst;
+        memset(&lst, 0, sizeof(lst));
+        // list all entries in dir (limit=0 => get all)
+        if (!rg_webdav_list(cur, &lst, 0, 0, NULL)) { free(cur); continue; }
+
+        for (size_t i = 0; i < lst.count && out->count < max_results; i++)
+        {
+            rg_webdav_entry_t *e = &lst.entries[i];
+            // skip self entry: PROPFIND returns the queried dir itself,
+            // whose href may be a path while cur is a full URL
+            const char *ht = e->href + strlen(e->href);
+            while (ht > e->href && ht[-1] == '/') ht--;
+            const char *ct = cur + strlen(cur);
+            while (ct > cur && ct[-1] == '/') ct--;
+            size_t hl = (size_t)(ht - e->href), cl = (size_t)(ct - cur);
+            bool is_self = (hl <= cl && strncmp(ct - hl, e->href, hl) == 0) ||
+                           (cl <= hl && strncmp(ht - cl, cur, cl) == 0);
+            if (is_self) continue;
+
+            if (e->is_dir)
+            {
+                // skip hidden dirs (.git etc.) - not game rom locations
+                if (e->name[0] == '.') continue;
+                if (top < max_dirs)
+                {
+                    stack[top].path = strdup(e->href);
+                    if (stack[top].path) top++;
+                }
+                continue;
+            }
+            // file: check keyword match (case-insensitive)
+            char *lname = strdup(e->name);
+            if (lname)
+            {
+                for (char *p = lname; *p; p++) { if (*p >= 'A' && *p <= 'Z') *p = *p + 32; }
+                if (strstr(lname, kw))
+                {
+                    // add to out
+                    if (out->count >= out->capacity)
+                    {
+                        size_t nc = out->capacity ? out->capacity * 2 : 16;
+                        rg_webdav_entry_t *ne = realloc(out->entries, nc * sizeof(rg_webdav_entry_t));
+                        if (!ne) { free(lname); break; }
+                        out->entries = ne; out->capacity = nc;
+                    }
+                    memcpy(&out->entries[out->count], e, sizeof(rg_webdav_entry_t));
+                    // duplicate strings are not allocated separately here; we copied the struct. The href/name are in the struct (fixed arrays) - OK
+                    out->count++;
+                }
+                free(lname);
+            }
+        }
+        rg_webdav_list_free(&lst);
+        free(cur);
+    }
+
+    free(kw);
+    while (top > 0) { top--; if (stack[top].path) free(stack[top].path); }
+    free(stack);
+    return true;
 }
 
 void rg_webdav_list_free(rg_webdav_list_t *list)

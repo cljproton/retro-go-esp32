@@ -78,6 +78,7 @@ int ProcessEvents(int Wait)
     JoyState = 0;
 
     uint32_t joystick = rg_input_read_gamepad();
+    uint32_t joystick2 = rg_input_read_gamepad_index(1);
 
     if (joystick == RG_KEY_MENU)
     {
@@ -187,6 +188,19 @@ int ProcessEvents(int Wait)
             JoyState |= JST_FIREA;
         if (joystick & RG_KEY_B)
             JoyState |= JST_FIREB;
+
+        if (joystick2 & RG_KEY_LEFT)
+            JoyState |= (JST_LEFT << 8);
+        if (joystick2 & RG_KEY_RIGHT)
+            JoyState |= (JST_RIGHT << 8);
+        if (joystick2 & RG_KEY_UP)
+            JoyState |= (JST_UP << 8);
+        if (joystick2 & RG_KEY_DOWN)
+            JoyState |= (JST_DOWN << 8);
+        if (joystick2 & RG_KEY_A)
+            JoyState |= (JST_FIREA << 8);
+        if (joystick2 & RG_KEY_B)
+            JoyState |= (JST_FIREB << 8);
     }
 
     return 0;
