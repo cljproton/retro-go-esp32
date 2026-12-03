@@ -19,17 +19,25 @@
 
 #ifdef RG_AUDIO_CODEC_ES8311
 #include "es8311.h"
+#ifdef RG_I2S_NEW_DRIVER
+#include "driver/i2c.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
+#endif
 #endif
 
 #ifdef RG_I2S_NEW_DRIVER
 static i2s_chan_handle_t i2s_tx_handle;
 static int i2s_sample_rate;
+#ifdef RG_AUDIO_CODEC_ES8311
+static esp_codec_dev_handle_t codec_dev;
+#endif
 
 static i2s_std_config_t i2s_get_std_config(int sample_rate)
 {
     return (i2s_std_config_t){
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
-        .slot_cfg = I2S_STD_MSB_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = GPIO_NUM_NC,
             .bclk = RG_GPIO_SND_I2S_BCK,
@@ -66,6 +74,22 @@ static struct {
     bool muted;
 } state;
 
+static void log_es8311_regs(void)
+{
+#ifdef RG_AUDIO_CODEC_ES8311
+#ifdef RG_I2S_NEW_DRIVER
+    if (!codec_dev) return;
+    const int regs[] = {0x00, 0x01, 0x02, 0x09, 0x0A, 0x31, 0x32, 0x44, 0x45};
+    for (size_t i = 0; i < RG_COUNT(regs); ++i)
+    {
+        int val = -1;
+        int ret = esp_codec_dev_read_reg(codec_dev, regs[i], &val);
+        RG_LOGI("ES8311 reg 0x%02X = 0x%02X (ret=%d)", regs[i], val & 0xFF, ret);
+    }
+#endif
+#endif
+}
+
 static bool driver_init(int device, int sample_rate)
 {
     state.last_error = NULL;
@@ -100,31 +124,119 @@ static bool driver_init(int device, int sample_rate)
     else if (state.device == 1)
     {
 #ifdef RG_AUDIO_CODEC_ES8311
-        // ES8311 codec: ESP32 is I2S master, outputs MCLK; ES8311 uses MCLK from ESP32
+#ifdef RG_I2S_NEW_DRIVER
+        // ES8311 via esp_codec_dev (xiaozhi-aligned): ESP32 I2S master outputs MCLK/BCLK/WS
         i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+        chan_cfg.dma_desc_num = DMA_BUFFER_COUNT;
+        chan_cfg.dma_frame_num = DMA_BUFFER_LEN;
         esp_err_t ret = i2s_new_channel(&chan_cfg, &i2s_tx_handle, NULL);
         if (ret == ESP_OK)
         {
             i2s_std_config_t std_cfg = i2s_get_std_config(sample_rate);
-            // ESP32 outputs MCLK on RG_GPIO_SND_I2S_MCK
             std_cfg.gpio_cfg.mclk = RG_GPIO_SND_I2S_MCK;
             std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-            if ((ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg)) == ESP_OK)
-                ret = i2s_channel_enable(i2s_tx_handle);
+            ret = i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg);
+            // Do not enable here: esp_codec_dev_open() will enable data_if and start MCLK before codec init.
         }
         if (ret != ESP_OK)
         {
             state.last_error = esp_err_to_name(ret);
+            RG_LOGE("I2S init failed: %s", state.last_error);
             return false;
         }
         i2s_sample_rate = sample_rate;
 
-        // Now init ES8311 (after I2S is running and MCLK is outputting)
-        if (!rg_es8311_init(sample_rate))
+        audio_codec_i2s_cfg_t i2s_cfg = {
+            .port = I2S_NUM_0, // unused by esp_codec_dev when handles are provided on IDF5+
+            .rx_handle = NULL,
+            .tx_handle = i2s_tx_handle,
+        };
+        const audio_codec_data_if_t *data_if = audio_codec_new_i2s_data(&i2s_cfg);
+        if (!data_if)
         {
-            state.last_error = "ES8311 init failed";
+            state.last_error = "esp_codec_dev i2s data_if failed";
+            RG_LOGE("%s", state.last_error);
             return false;
         }
+
+        // rg_i2c uses legacy I2C driver on I2C_NUM_0; esp_codec_dev is configured with
+        // CONFIG_CODEC_I2C_BACKWARD_COMPATIBLE=y to share the same port.
+        audio_codec_i2c_cfg_t i2c_cfg = {
+            .port = I2C_NUM_0,
+            .addr = 0x30, // ES8311 8-bit I2C address (7-bit 0x18 << 1)
+            .bus_handle = NULL,
+        };
+        const audio_codec_ctrl_if_t *ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+        if (!ctrl_if)
+        {
+            state.last_error = "esp_codec_dev i2c ctrl_if failed";
+            RG_LOGE("%s", state.last_error);
+            return false;
+        }
+
+        const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
+        es8311_codec_cfg_t es_cfg = {
+            .ctrl_if = ctrl_if,
+            .gpio_if = gpio_if,
+            .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+            .pa_pin = RG_GPIO_SND_AMP_ENABLE,
+            .use_mclk = true,
+            .digital_mic = false,
+            .invert_mclk = false,
+            .invert_sclk = false,
+            .hw_gain = {
+                .pa_voltage = 5.0,
+                .codec_dac_voltage = 3.3,
+            },
+            .no_dac_ref = false,
+            .mclk_div = 0,
+        };
+        const audio_codec_if_t *codec_if = es8311_codec_new(&es_cfg);
+        if (!codec_if)
+        {
+            state.last_error = "es8311_codec_new failed";
+            RG_LOGE("%s", state.last_error);
+            return false;
+        }
+
+        esp_codec_dev_cfg_t dev_cfg = {
+            .dev_type = ESP_CODEC_DEV_TYPE_OUT,
+            .codec_if = codec_if,
+            .data_if = data_if,
+        };
+        codec_dev = esp_codec_dev_new(&dev_cfg);
+        if (!codec_dev)
+        {
+            state.last_error = "esp_codec_dev_new failed";
+            RG_LOGE("%s", state.last_error);
+            return false;
+        }
+
+        esp_codec_dev_sample_info_t fs = {
+            .bits_per_sample = 16,
+            .channel = 2,
+            .channel_mask = 0,
+            .sample_rate = (uint32_t)sample_rate,
+            .mclk_multiple = 256,
+        };
+        int oret = esp_codec_dev_open(codec_dev, &fs);
+        if (oret != ESP_CODEC_DEV_OK)
+        {
+            RG_LOGE("esp_codec_dev_open failed: %d", oret);
+            state.last_error = "esp_codec_dev_open failed";
+            return false;
+        }
+        esp_codec_dev_set_out_vol(codec_dev, 100);
+        esp_codec_dev_set_out_mute(codec_dev, false);
+        RG_LOGI("ES8311 ready via esp_codec_dev: addr=0x30(8bit), sr=%d, mclk=%d, pa=%d",
+            sample_rate, RG_GPIO_SND_I2S_MCK, RG_GPIO_SND_AMP_ENABLE);
+        log_es8311_regs();
+#else
+        // Legacy path kept for old IDF targets
+        (void)sample_rate;
+        state.last_error = "ES8311 requires IDF6+ new I2S driver";
+        return false;
+#endif
 #else
 #ifdef RG_I2S_NEW_DRIVER
         i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
@@ -173,31 +285,41 @@ static bool driver_init(int device, int sample_rate)
 #endif
     }
     #ifdef RG_GPIO_SND_AMP_ENABLE
-        gpio_reset_pin(RG_GPIO_SND_AMP_ENABLE);
-        gpio_set_level(RG_GPIO_SND_AMP_ENABLE, MUTE_ENABLE);
-        gpio_set_direction(RG_GPIO_SND_AMP_ENABLE, GPIO_MODE_OUTPUT);
+#ifndef RG_AUDIO_CODEC_ES8311
+    gpio_reset_pin(RG_GPIO_SND_AMP_ENABLE);
+    gpio_set_level(RG_GPIO_SND_AMP_ENABLE, MUTE_ENABLE);
+    gpio_set_direction(RG_GPIO_SND_AMP_ENABLE, GPIO_MODE_OUTPUT);
+#endif
     #endif
+    RG_LOGI("I2S init done: device=%d sr=%d muted=%d volume=%d err=%s",
+        device, sample_rate, state.muted, state.volume, state.last_error ? state.last_error : "ok");
     return state.last_error == NULL;
 }
 
 static bool driver_set_sample_rates(int sampleRate)
 {
 #ifdef RG_AUDIO_CODEC_ES8311
-    if (!rg_es8311_set_sample_rate(sampleRate))
-        return false;
 #ifdef RG_I2S_NEW_DRIVER
-    if (i2s_tx_handle)
-        i2s_channel_disable(i2s_tx_handle);
-    i2s_std_config_t std_cfg = i2s_get_std_config(sampleRate);
-    std_cfg.gpio_cfg.mclk = RG_GPIO_SND_I2S_MCK;
-    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-    if (i2s_channel_init_std_mode(i2s_tx_handle, &std_cfg) != ESP_OK)
-        return false;
-    if (i2s_channel_enable(i2s_tx_handle) != ESP_OK)
-        return false;
-    i2s_sample_rate = sampleRate;
-    return true;
+    if (codec_dev)
+    {
+        esp_codec_dev_close(codec_dev);
+        esp_codec_dev_sample_info_t fs = {
+            .bits_per_sample = 16,
+            .channel = 2,
+            .channel_mask = 0,
+            .sample_rate = (uint32_t)sampleRate,
+            .mclk_multiple = 256,
+        };
+        if (esp_codec_dev_open(codec_dev, &fs) != ESP_CODEC_DEV_OK)
+            return false;
+        esp_codec_dev_set_out_vol(codec_dev, 100);
+        esp_codec_dev_set_out_mute(codec_dev, state.muted);
+        i2s_sample_rate = sampleRate;
+        RG_LOGI("ES8311 sample rate changed: %d", sampleRate);
+        return true;
+    }
 #endif
+    return rg_es8311_set_sample_rate(sampleRate);
 #else
 #ifdef RG_I2S_NEW_DRIVER
     if (i2s_sample_rate == sampleRate)
@@ -219,6 +341,16 @@ static bool driver_set_sample_rates(int sampleRate)
 
 static bool driver_deinit(void)
 {
+#ifdef RG_AUDIO_CODEC_ES8311
+#ifdef RG_I2S_NEW_DRIVER
+    if (codec_dev)
+    {
+        esp_codec_dev_close(codec_dev);
+        // esp_codec_dev_delete not called to avoid leaking complex iface objects in this static driver; deinit is rare.
+        codec_dev = NULL;
+    }
+#endif
+#endif
 #ifdef RG_I2S_NEW_DRIVER
     if (i2s_tx_handle)
     {
@@ -300,13 +432,26 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 
         if (i == count - 1 || ++pos == RG_COUNT(buffer))
         {
+#ifdef RG_AUDIO_CODEC_ES8311
+#ifdef RG_I2S_NEW_DRIVER
+            if (codec_dev)
+            {
+                int wret = esp_codec_dev_write(codec_dev, (void *)buffer, pos * 4);
+                if (wret != ESP_CODEC_DEV_OK)
+                    RG_LOGW("ES8311 write error: %d", wret);
+            }
+            else
+#endif
+#endif
+            {
             size_t written;
 #ifdef RG_I2S_NEW_DRIVER
             if (i2s_channel_write(i2s_tx_handle, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
 #else
             if (i2s_write(I2S_NUM_0, (void *)buffer, pos * 4, &written, 1000) != ESP_OK)
 #endif
-                RG_LOGW("I2S Submission error! Written: %d/%d\n", written, pos * 4);
+                RG_LOGW("I2S Submission error! Written: %d/%d\n", (int)written, (int)pos * 4);
+            }
             pos = 0;
         }
     }
@@ -316,15 +461,26 @@ static bool driver_submit(const rg_audio_frame_t *frames, size_t count)
 static bool driver_set_mute(bool mute)
 {
 #ifdef RG_AUDIO_CODEC_ES8311
-    if (!rg_es8311_set_mute(mute))
-        return false;
+#ifdef RG_I2S_NEW_DRIVER
+    if (codec_dev)
+    {
+        esp_codec_dev_set_out_mute(codec_dev, mute);
+        RG_LOGI("ES8311 mute=%d pa_gpio=%d", mute, RG_GPIO_SND_AMP_ENABLE);
+    }
+    else
 #endif
+    {
+        if (!rg_es8311_set_mute(mute))
+            return false;
+    }
+#else
 #ifndef RG_I2S_NEW_DRIVER
     i2s_zero_dma_buffer(I2S_NUM_0);
 #endif
     #ifdef RG_GPIO_SND_AMP_ENABLE
     gpio_set_level(RG_GPIO_SND_AMP_ENABLE, mute ? MUTE_ENABLE : MUTE_DISABLE);
     #endif
+#endif
     state.muted = mute;
     return true;
 }
@@ -332,8 +488,16 @@ static bool driver_set_mute(bool mute)
 static bool driver_set_volume(int volume)
 {
 #ifdef RG_AUDIO_CODEC_ES8311
+#ifdef RG_I2S_NEW_DRIVER
+    // Keep software volume in submit path to avoid double-scaling; codec HW volume stays 100.
+    if (codec_dev)
+        esp_codec_dev_set_out_vol(codec_dev, 100);
+    RG_LOGI("ES8311 volume req=%d (sw scaling, hw=100)", volume);
+#else
     if (!rg_es8311_set_volume(volume))
         return false;
+#endif
+#else
 #endif
     state.volume = volume;
     return true;

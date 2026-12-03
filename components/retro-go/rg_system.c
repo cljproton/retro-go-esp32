@@ -863,6 +863,27 @@ int rg_system_get_tick_rate(void)
 
 void rg_system_tick(int busyTime)
 {
+    static uint32_t prev_gamepad = 0;
+    static int64_t next_volume_repeat = 0;
+    uint32_t gamepad = rg_input_read_gamepad();
+    uint32_t pressed = gamepad & ~prev_gamepad;
+
+    if (gamepad & (RG_KEY_VOLUP | RG_KEY_VOLDOWN))
+    {
+        int64_t now = rg_system_timer();
+        if (pressed & (RG_KEY_VOLUP | RG_KEY_VOLDOWN))
+            next_volume_repeat = now + 350000; // initial delay
+        if (pressed & (RG_KEY_VOLUP | RG_KEY_VOLDOWN) || now >= next_volume_repeat)
+        {
+            int volume = rg_audio_get_volume();
+            if (gamepad & RG_KEY_VOLUP) volume += 5;
+            if (gamepad & RG_KEY_VOLDOWN) volume -= 5;
+            rg_audio_set_volume(volume);
+            next_volume_repeat = now + 150000; // repeat rate
+        }
+    }
+
+    prev_gamepad = gamepad;
     statistics.lastTick = rg_system_timer();
     statistics.busyTime += busyTime;
     statistics.ticks++;

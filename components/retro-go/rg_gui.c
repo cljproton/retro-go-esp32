@@ -358,10 +358,21 @@ static size_t get_glyph(uint32_t *output, const rg_font_t *font, int points, int
         }
         return RG_MAX(width, xDelta);
     }
-    // else if (font != &font_basic8x8) // Glyph not found, try fallback font
-    // {
-    //     return get_glyph(output, &font_basic8x8, points, c);
-    // }
+    else if (c > 0x7F) // CJK/Unicode fallback
+    {
+        extern const rg_font_t font_NotoSansSC12 __attribute__((weak));
+        if (&font_NotoSansSC12 && font != &font_NotoSansSC12)
+            return get_glyph(output, &font_NotoSansSC12, points, c);
+        // fall through to missing box
+        size_t box_width = font->width ?: 8;
+        if (output)
+        {
+            uint32_t mask = ~((0xFFFFFFFF << (box_width - 1)) | 1);
+            for (size_t i = 0; i < points; ++i)
+                output[i] = (0xAAAAAAAA << (i & 1)) & mask;
+        }
+        return box_width;
+    }
     else // Glyph not found, no fallback
     {
         size_t box_width = font->width ?: 8;

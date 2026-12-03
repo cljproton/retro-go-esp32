@@ -524,6 +524,8 @@ const char *rg_input_get_key_name(rg_key_t key)
     case RG_KEY_Y: return "Y";
     case RG_KEY_L: return "Left Shoulder";
     case RG_KEY_R: return "Right Shoulder";
+    case RG_KEY_VOLUP: return "Volume Up";
+    case RG_KEY_VOLDOWN: return "Volume Down";
     case RG_KEY_NONE: return "None";
     default: return "Unknown";
     }

@@ -484,8 +484,13 @@ static void about_handler(rg_gui_option_t *dest)
     *dest++ = (rg_gui_option_t)RG_DIALOG_END;
 }
 
+// Keep CJK fallback font linked (weak ref in rg_gui.c is not enough with --gc-sections)
+extern const rg_font_t font_NotoSansSC12;
+const void *_keep_cjk_font = &font_NotoSansSC12;
+
 void app_main(void)
 {
+
     const rg_handlers_t handlers = {
         .event = &event_handler,
         .options = &options_handler,

@@ -208,8 +208,8 @@ bool rg_es8311_init(int sample_rate)
     if (regv < 0) return false;
     if (!w(es8311_addr, 0x00, (regv & 0xBF) | 0x00)) return false; // 从模式，用外部 MCLK (bit7=0)
 
-    // CLK_MANAGER_REG01: bit7=0 (use MCLK), bit6=0 (MCLK 不反相)
-    if (!w(es8311_addr, 0x01, 0x30)) return false;
+    // CLK_MANAGER_REG01: bit7=0 (use MCLK), bit6=0 (MCLK 不反相), bits3-0=0xF (clocks on)
+    if (!w(es8311_addr, 0x01, 0x3F)) return false;
 
     // CLK_MANAGER_REG06: SCLK 不反相
     regv = r(es8311_addr, 0x06);
@@ -233,8 +233,9 @@ bool rg_es8311_init(int sample_rate)
     if (!w(es8311_addr, 0x45, 0x00)) return false;  // GP_REG45
 
     // 9. I2S 格式：16bit, I2S normal (SDPIN/SDPOUT)
-    if (!w(es8311_addr, 0x09, 0x00)) return false;  // DAC: I2S 16bit
-    if (!w(es8311_addr, 0x0A, 0x00)) return false;  // ADC: I2S 16bit
+    // esp_codec_dev: 16-bit sets bits 3-2 (0x0C), 24-bit clears 0x1C, 32-bit sets 0x10
+    if (!w(es8311_addr, 0x09, 0x0C)) return false;  // DAC: I2S 16bit
+    if (!w(es8311_addr, 0x0A, 0x0C)) return false;  // ADC: I2S 16bit
 
 #ifdef RG_GPIO_SND_AMP_ENABLE
     gpio_set_direction(RG_GPIO_SND_AMP_ENABLE, GPIO_MODE_OUTPUT);
