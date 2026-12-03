@@ -4,6 +4,7 @@
 #ifdef RG_ENABLE_VPAD
 #include "rg_vpad.h"
 #endif
+#include "rg_input_bt.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -274,6 +275,7 @@ static void input_task(void *arg)
 #ifdef RG_ENABLE_VPAD
             state |= rg_vpad_get_state();
 #endif
+            state |= rg_input_bt_get_state();
             for (int i = 0; i < RG_KEY_COUNT; ++i)
             {
                 uint32_t val = ((debounce[i] << 1) | ((state >> i) & 1));
@@ -455,6 +457,8 @@ void rg_input_init(void)
 
     // The first read returns bogus data in some drivers, waste it.
     rg_input_read_gamepad_raw(NULL);
+
+    rg_input_bt_init();
 
     // Start background polling
     rg_task_create("rg_input", &input_task, NULL, 3 * 1024, RG_TASK_PRIORITY_6, 1);

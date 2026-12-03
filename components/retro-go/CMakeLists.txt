@@ -14,6 +14,10 @@ if(IDF_VERSION_MAJOR GREATER 5)
     list(APPEND COMPONENT_REQUIRES esp_driver_i2s)
 endif()
 
+if(RG_ENABLE_BLUEPAD32)
+    list(APPEND COMPONENT_PRIV_REQUIRES bluepad32 btstack)
+endif()
+
 register_component()
 
 # Small size is preferred because of the small cache and most things here aren't performance sensitive!
@@ -46,6 +50,16 @@ endif()
 
 if(RG_ENABLE_PROFILING)
     component_compile_options(-DRG_ENABLE_PROFILING)
+endif()
+
+if(RG_ENABLE_BLUEPAD32)
+    component_compile_options(-DRG_ENABLE_BLUEPAD32=1)
+    idf_component_get_property(btstack_dir btstack COMPONENT_DIR)
+    target_include_directories(__idf_retro-go PRIVATE
+        ${btstack_dir}/include
+        ${CMAKE_CURRENT_LIST_DIR}/../../external/bluepad32/src/components/bluepad32/include
+    )
+    target_link_libraries(__idf_retro-go PRIVATE __idf_btstack __idf_bluepad32)
 endif()
 
 if(RG_PROJECT_VER)

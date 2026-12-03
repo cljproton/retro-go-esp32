@@ -1,0 +1,40 @@
+#
+# Common options (target-agnostic)
+#
+# ESP32-specific knobs (XTAL frequency, BTDM controller settings) live in
+# sdkconfig.defaults.esp32 because they are only defined for the original ESP32
+# and produce "unknown kconfig symbol" warnings on ESP32-S3 / S2 / C3 / C6 / H2.
+#
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Bluetooh related
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# ESP-IDF 5.5 uses more memory than previous versions, increate task size
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+#
+# FreeRTOS
+#
+# Enable FreeRTOS stats formatting functions, needed for 'tasks' console command
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+
+#
+# Bluepad32 options
+#
+CONFIG_BLUEPAD32_MAX_DEVICES=4
+# Only one can be selected.
+#CONFIG_BLUEPAD32_PLATFORM_UNIJOYSTICLE=y
+
+#
+# BTstack options
+# Needs to be disabled for ESP32-C6
+# See: https://github.com/bluekitchen/btstack/issues/599
+#
+CONFIG_BTSTACK_AUDIO=n

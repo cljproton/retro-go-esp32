@@ -1,6 +1,18 @@
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/components")
 
+if(RG_ENABLE_BLUEPAD32)
+    set(BLUEPAD32_ROOT "${CMAKE_CURRENT_LIST_DIR}/external/bluepad32")
+    set(ENV{BTSTACK_ROOT} "${BLUEPAD32_ROOT}/external/btstack")
+    list(APPEND EXTRA_COMPONENT_DIRS
+        "${BLUEPAD32_ROOT}/src/components/bluepad32"
+        "${BLUEPAD32_ROOT}/src/components/cmd_nvs"
+        "${BLUEPAD32_ROOT}/src/components/cmd_system"
+        "${BLUEPAD32_ROOT}/external/btstack/port/esp32/components/btstack"
+        "${BLUEPAD32_ROOT}/external/btstack/port/esp32/components/btstack_config"
+    )
+endif()
+
 # 虚拟手柄需要 Wi-Fi，游戏 app 默认关闭了网络，这里统一打开
 if(RG_ENABLE_VPAD OR RG_ENABLE_VPAD_WS)
     set(RG_ENABLE_NETWORKING 1)

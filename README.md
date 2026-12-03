@@ -196,3 +196,10 @@ If you wish to build or modify Retro-Go, you can find help in the following docu
 Everything in this project is licensed under the [GPLv2 license](COPYING) with the exception of the following components:
 - fmsx/components/fmsx (MSX Emulator, custom non-commercial license)
 - handy-go/components/handy (Lynx emulator, zlib)
+
+## Third-party notices
+When building with Bluepad32 Bluetooth gamepad support, this project also includes:
+- Bluepad32 (Apache-2.0): https://github.com/ricardoquesada/bluepad32
+- BTstack (BlueKitchen license): https://github.com/bluekitchen/btstack
+
+BTstack is free for open-source projects; commercial/closed-source distribution requires a commercial license from BlueKitchen. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and upstream license files in `external/bluepad32/`.

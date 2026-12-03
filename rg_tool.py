@@ -19,7 +19,7 @@ PROJECT_NAME = os.getenv("PROJECT_NAME", "Retro-Go")
 PROJECT_ICON = os.getenv("PROJECT_ICON", "assets/icon.raw")
 PROJECT_APPS = {
   # Project name  Type, SubType, Size
-  'launcher':     [0, 16, 2048 * 1024],
+  'launcher':     [0, 16, 2304 * 1024],
   'retro-core':   [0, 16, 2048 * 1024],
   'prboom-go':    [0, 16, 1536 * 1024],
   'gwenesis':     [0, 16, 1536 * 1024],
@@ -122,7 +122,7 @@ def clean_app(app):
     print("Done.\n")
 
 
-def build_app(app, device_type, with_profiling=False, no_networking=False, is_release=False):
+def build_app(app, device_type, with_profiling=False, no_networking=False, is_release=False, enable_bluepad32=False):
     # To do: clean up if any of the flags changed since last build
     print("Building app '%s'" % app)
     args = [IDF_PY, "app"]
@@ -132,6 +132,7 @@ def build_app(app, device_type, with_profiling=False, no_networking=False, is_re
     args.append(f"-DRG_BUILD_RELEASE={1 if is_release else 0}")
     args.append(f"-DRG_ENABLE_PROFILING={1 if with_profiling else 0}")
     args.append(f"-DRG_ENABLE_NETWORKING={0 if no_networking else 1}")
+    args.append(f"-DRG_ENABLE_BLUEPAD32={1 if enable_bluepad32 else 0}")
     with open("partitions.csv", "w") as f:
         f.write("# This table isn't used, it's just needed to avoid esp-idf build failures.\n")
         f.write("dummy, app, ota_0, 65536, 3145728\n")
@@ -186,6 +187,9 @@ parser.add_argument(
     "--no-networking", action="store_const", const=True, help="Build without networking support"
 )
 parser.add_argument(
+    "--enable-bluepad32", action="store_const", const=True, help="Build with Bluepad32 Bluetooth gamepad support"
+)
+parser.add_argument(
     "--port", default=DEFAULT_PORT, help="Serial port to use for flash and monitor"
 )
 parser.add_argument(
@@ -204,8 +208,18 @@ if os.path.exists(f"components/retro-go/targets/{args.target}/env.py"):
         if os.getenv("IDF_TARGET") != prev_idf_target:
             IDF_TARGET = os.getenv("IDF_TARGET")
 
-if os.path.exists(f"components/retro-go/targets/{args.target}/sdkconfig"):
-    os.putenv("SDKCONFIG_DEFAULTS", os.path.abspath(f"components/retro-go/targets/{args.target}/sdkconfig"))
+sdkconfig_defaults = []
+target_sdkconfig = f"components/retro-go/targets/{args.target}/sdkconfig"
+if os.path.exists(target_sdkconfig):
+    sdkconfig_defaults.append(os.path.abspath(target_sdkconfig))
+if getattr(args, "enable_bluepad32", False):
+    bp_sdkconfig = f"components/retro-go/targets/{args.target}/sdkconfig.bluepad32"
+    if os.path.exists(bp_sdkconfig):
+        sdkconfig_defaults.append(os.path.abspath(bp_sdkconfig))
+    else:
+        sdkconfig_defaults.append(os.path.abspath("components/retro-go/configs/sdkconfig.bluepad32"))
+if sdkconfig_defaults:
+    os.putenv("SDKCONFIG_DEFAULTS", ";".join(sdkconfig_defaults))
 os.putenv("IDF_TARGET", IDF_TARGET)
 
 command = args.command
@@ -221,7 +235,7 @@ try:
     if command in ["build", "build-fw", "build-img", "release", "run", "profile", "install"]:
         print("=== Step: Building ===\n")
         for app in apps:
-            build_app(app, args.target, command == "profile", args.no_networking, command == "release")
+            build_app(app, args.target, command == "profile", args.no_networking, command == "release", args.enable_bluepad32)
 
     if command in ["build-fw", "release"]:
         print("=== Step: Packing ===\n")
