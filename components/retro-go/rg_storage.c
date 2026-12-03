@@ -245,6 +245,31 @@ void rg_storage_deinit(void)
     disk_mounted = false;
 }
 
+bool rg_storage_format(void)
+{
+#if defined(RG_STORAGE_FLASH_PARTITION)
+    RG_LOGW("Formatting flash storage partition '%s'...", RG_STORAGE_FLASH_PARTITION);
+    rg_storage_deinit();
+
+    esp_err_t err = esp_vfs_fat_spiflash_format_rw_wl(RG_STORAGE_ROOT, RG_STORAGE_FLASH_PARTITION);
+    if (err != ESP_OK)
+    {
+        RG_LOGE("Format failed: 0x%x", (int)err);
+        return false;
+    }
+
+    esp_vfs_fat_mount_config_t mount_config = {.format_if_mount_failed = true, .max_files = 4};
+    err = esp_vfs_fat_spiflash_mount(RG_STORAGE_ROOT, RG_STORAGE_FLASH_PARTITION, &mount_config, &wl_handle);
+    disk_mounted = (err == ESP_OK);
+    if (!disk_mounted)
+        RG_LOGE("Mount after format failed: 0x%x", (int)err);
+    return disk_mounted;
+#else
+    RG_LOGE("rg_storage_format not supported on this storage backend");
+    return false;
+#endif
+}
+
 bool rg_storage_ready(void)
 {
     return disk_mounted;

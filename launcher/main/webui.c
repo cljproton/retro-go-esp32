@@ -174,6 +174,11 @@ static esp_err_t http_api_handler(httpd_req_t *req)
         success = (fp = fopen(arg1, "wb")) && fclose(fp) == 0;
         gui_invalidate();
     }
+    else if (strcmp(cmd, "format_sd") == 0)
+    {
+        success = rg_storage_format();
+        gui_invalidate();
+    }
     else if (strcmp(cmd, "wifi_status") == 0)
     {
         rg_network_t info = rg_network_get_info();
@@ -445,19 +450,34 @@ static esp_err_t http_upload_handler(httpd_req_t *req)
     if (!fp)
     {
         RG_LOGE("fopen failed: errno=%d", errno);
+        gui.http_lock = false;
         goto _done;
     }
 
     size_t received = 0;
 
+    int timeouts = 0;
     while (received < req->content_len)
     {
         int length = httpd_req_recv(req, http_buffer, 0x8000);
+        if (length == HTTPD_SOCK_ERR_TIMEOUT)
+        {
+            if (++timeouts > 12)
+            {
+                RG_LOGE("Upload recv timeout after %u/%u bytes", (unsigned)received, (unsigned)req->content_len);
+                break;
+            }
+            continue;
+        }
         if (length <= 0)
+        {
+            RG_LOGE("Upload recv error %d after %u/%u bytes", length, (unsigned)received, (unsigned)req->content_len);
             break;
+        }
+        timeouts = 0;
         if (!fwrite(http_buffer, length, 1, fp))
         {
-            RG_LOGE("Write failure at %d bytes", received);
+            RG_LOGE("Write failure at %u bytes: errno=%d ferror=%d", (unsigned)received, errno, ferror(fp));
             break;
         }
         received += length;
@@ -615,6 +635,9 @@ void webui_start(void)
     config.stack_size = 16 * 1024;
     // 提高优先级，避免 WebDAV/配网请求阻塞手柄帧处理
     config.task_priority = RG_TASK_PRIORITY_6;
+    // 大文件上传在慢 WiFi 下可能长时间无数据，避免默认 5s 超时误判失败
+    config.recv_wait_timeout = 15;
+    config.send_wait_timeout = 15;
 
     esp_err_t err = httpd_start(&server, &config);
     if (err != ESP_OK)
