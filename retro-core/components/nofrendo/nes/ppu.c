@@ -125,22 +125,12 @@ void ppu_setmirroring(ppu_mirror_t type)
 INLINE void ppu_oamdma(uint8 value)
 {
    uint32 cpu_address = (uint32) (value << 8);
+   /* DMA copies 256 bytes to OAM; use local index to avoid OAMADDR desync
+    * (some games leave OAMADDR non-zero via $2004 writes, which rotates OAM). */
+   uint8 addr = 0;
 
    for (size_t i = 0; i < 256; ++i)
-      ppu.oam[ppu.oam_addr++] = mem_getbyte(cpu_address++);
-
-   // This is unlike other emulators or documented behavior. Workaround for something, maybe?
-   // cpu_address -= 256;
-   // if ((ppu.oam_addr >> 2) & 1) {
-   //    for (oam_loc = 4; oam_loc < 8; oam_loc++)
-   //       ppu.oam[oam_loc] = mem_getbyte(cpu_address++);
-   //    cpu_address += 248;
-   //    for (oam_loc = 0; oam_loc < 4; oam_loc++)
-   //       ppu.oam[oam_loc] = mem_getbyte(cpu_address++);
-   // } else {
-   //    for (oam_loc = 0; oam_loc < 8; oam_loc++)
-   //       ppu.oam[oam_loc] = mem_getbyte(cpu_address++);
-   // }
+      ppu.oam[addr++] = mem_getbyte(cpu_address++);
 
    /* make the CPU spin for DMA cycles */
    nes6502_burn(513);
@@ -538,24 +528,6 @@ INLINE void ppu_renderoam(uint8 *vidbuf, int scanline, bool draw)
 {
    if (!ppu.obj_on)
       return;
-   {
-      static int frames=0,logged=0;
-      if (scanline==239 && ++frames%300==0 && logged<8) {
-         int sh = ppu.obj_height, n=0; logged++;
-         MESSAGE_INFO("PPU spr: h=%d ob=$%04X ctrl0=$%02X\n", sh, ppu.obj_base, ppu.ctrl0);
-         for (int i=0;i<64 && n<6;i++) {
-            ppu_obj_t *sp=(ppu_obj_t*)ppu.oam+i; int sy=sp->y_loc+1;
-            if (sy==0||sy>=240) continue;
-            if (sy>120||sy+sh<=120) continue;
-            int ta = (sh==16)?(((sp->tile&1)<<12)|((sp->tile&0xFE)<<4)) : (ppu.obj_base + (sp->tile<<4));
-            int ta2 = ta ^ 0x1000;
-            MESSAGE_INFO(" sp%d Y=%02X T=%02X A=%02X X=%02X ta=$%04X p=%02X%02X%02X%02X alt$%04X p=%02X%02X%02X%02X\n", i, sp->y_loc, sp->tile, sp->attr, sp->x_loc, ta,
-               PPU_MEM_READ(ta),PPU_MEM_READ(ta+1),PPU_MEM_READ(ta+8),PPU_MEM_READ(ta+9),
-               ta2, PPU_MEM_READ(ta2),PPU_MEM_READ(ta2+1),PPU_MEM_READ(ta2+8),PPU_MEM_READ(ta2+9));
-            n++;
-         }
-      }
-   }
 
    int sprite_height = ppu.obj_height;
    int sprite_offset = ppu.obj_base;

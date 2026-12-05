@@ -123,37 +123,47 @@ static void m176_select_chr(uint16 slot, uint16 page)
 
 static void m176_update_chr(void)
 {
+    static int logc = 0;
+    uint16 pages[8];
     if (!m176_mmc3ChrMode) {
         /* CNROM/NROM CHR mode */
         uint16 innerMask = m176_cnromChrMode ? (m176_outerChrBankSize ? 1 : 3) : 0;
         for (int i = 0; i < 8; i++) {
             uint16 page = (((m176_cnromChrReg & innerMask) | (uint16)m176_chrBaseBits) << 3) + i;
-            m176_select_chr(i, page);
+            pages[i] = page; m176_select_chr(i, page);
         }
     } else {
         uint8 swap = m176_invertChrA12 ? 0x04 : 0;
         if (m176_extendedMmc3Mode) {
             uint16 outer = ((uint16)m176_chrBaseBits << 3);
-            m176_select_chr(0 ^ swap, (uint16)m176_mmc3Regs[0] | outer);
-            m176_select_chr(1 ^ swap, (uint16)m176_mmc3Regs[10] | outer);
-            m176_select_chr(2 ^ swap, (uint16)m176_mmc3Regs[1] | outer);
-            m176_select_chr(3 ^ swap, (uint16)m176_mmc3Regs[11] | outer);
-            m176_select_chr(4 ^ swap, (uint16)m176_mmc3Regs[2] | outer);
-            m176_select_chr(5 ^ swap, (uint16)m176_mmc3Regs[3] | outer);
-            m176_select_chr(6 ^ swap, (uint16)m176_mmc3Regs[4] | outer);
-            m176_select_chr(7 ^ swap, (uint16)m176_mmc3Regs[5] | outer);
+            pages[0 ^ swap] = (uint16)m176_mmc3Regs[0] | outer;
+            pages[1 ^ swap] = (uint16)m176_mmc3Regs[10] | outer;
+            pages[2 ^ swap] = (uint16)m176_mmc3Regs[1] | outer;
+            pages[3 ^ swap] = (uint16)m176_mmc3Regs[11] | outer;
+            pages[4 ^ swap] = (uint16)m176_mmc3Regs[2] | outer;
+            pages[5 ^ swap] = (uint16)m176_mmc3Regs[3] | outer;
+            pages[6 ^ swap] = (uint16)m176_mmc3Regs[4] | outer;
+            pages[7 ^ swap] = (uint16)m176_mmc3Regs[5] | outer;
+            for (int i=0;i<8;i++) m176_select_chr(i, pages[i]);
         } else {
             uint8 innerMask = m176_outerChrBankSize ? 0x7F : 0xFF;
             uint16 outer = (((uint16)m176_chrBaseBits << 3) & ~innerMask);
-            m176_select_chr(0 ^ swap, (((uint16)m176_mmc3Regs[0] & 0xFE) & innerMask) | outer);
-            m176_select_chr(1 ^ swap, (((uint16)m176_mmc3Regs[0] | 0x01) & innerMask) | outer);
-            m176_select_chr(2 ^ swap, (((uint16)m176_mmc3Regs[1] & 0xFE) & innerMask) | outer);
-            m176_select_chr(3 ^ swap, (((uint16)m176_mmc3Regs[1] | 0x01) & innerMask) | outer);
-            m176_select_chr(4 ^ swap, ((uint16)m176_mmc3Regs[2] & innerMask) | outer);
-            m176_select_chr(5 ^ swap, ((uint16)m176_mmc3Regs[3] & innerMask) | outer);
-            m176_select_chr(6 ^ swap, ((uint16)m176_mmc3Regs[4] & innerMask) | outer);
-            m176_select_chr(7 ^ swap, ((uint16)m176_mmc3Regs[5] & innerMask) | outer);
+            pages[0 ^ swap] = (((uint16)m176_mmc3Regs[0] & 0xFE) & innerMask) | outer;
+            pages[1 ^ swap] = (((uint16)m176_mmc3Regs[0] | 0x01) & innerMask) | outer;
+            pages[2 ^ swap] = (((uint16)m176_mmc3Regs[1] & 0xFE) & innerMask) | outer;
+            pages[3 ^ swap] = (((uint16)m176_mmc3Regs[1] | 0x01) & innerMask) | outer;
+            pages[4 ^ swap] = ((uint16)m176_mmc3Regs[2] & innerMask) | outer;
+            pages[5 ^ swap] = ((uint16)m176_mmc3Regs[3] & innerMask) | outer;
+            pages[6 ^ swap] = ((uint16)m176_mmc3Regs[4] & innerMask) | outer;
+            pages[7 ^ swap] = ((uint16)m176_mmc3Regs[5] & innerMask) | outer;
+            for (int i=0;i<8;i++) m176_select_chr(i, pages[i]);
         }
+    }
+    if (logc < 4) {
+        logc++;
+        MESSAGE_INFO("M176 CHR mmc3=%d ext=%d inv=%d base=%02X outer=%d pages=%02X %02X %02X %02X %02X %02X %02X %02X\n",
+            m176_mmc3ChrMode, m176_extendedMmc3Mode, m176_invertChrA12, m176_chrBaseBits, m176_outerChrBankSize,
+            pages[0],pages[1],pages[2],pages[3],pages[4],pages[5],pages[6],pages[7]);
     }
 }
 
@@ -213,11 +223,13 @@ static void m176_sync(void)
 static void map176_write(uint32 address, uint8 value)
 {
     if (!is176) return;
+    static int logn = 0;
 
     if (address < 0x8000) {
         /* $5000-$5FFF: FK23C regs when enabled, else WRAM (upper 4KB of next bank) */
         if (m176_fk23RegistersEnabled || !m176_wramConfigEnabled) {
             if ((address & 0x5010) != 0x5010) return;
+            if (false) { logn++; MESSAGE_INFO("M176 reg %04X=%02X (fk23=%d wcfg=%d)\n", (unsigned)address, value, m176_fk23RegistersEnabled, m176_wramConfigEnabled); }
             switch (address & 0x03) {
             case 0:
                 m176_prgBankingMode = value & 0x07;
@@ -261,10 +273,12 @@ static void map176_write(uint32 address, uint8 value)
         m176_invertPrgA14 = (value & 0x40) != 0;
         m176_invertChrA12 = (value & 0x80) != 0;
         m176_currentRegister = value & 0x0F;
+        if (false) { logn++; MESSAGE_INFO("M176 8000=%02X cmd=%X invP=%d invC=%d ext=%d\n", value, m176_currentRegister, m176_invertPrgA14, m176_invertChrA12, m176_extendedMmc3Mode); }
         m176_sync();
         break;
     case 0x8001: {
         uint8 reg = m176_currentRegister & (m176_extendedMmc3Mode ? 0x0F : 0x07);
+        if (false) { logn++; MESSAGE_INFO("M176 8001 reg%X=%02X ext=%d\n", reg, value, m176_extendedMmc3Mode); }
         if (reg < 12) {
             m176_mmc3Regs[reg] = value;
             m176_sync();
@@ -276,6 +290,7 @@ static void map176_write(uint32 address, uint8 value)
         m176_update_mirroring();
         break;
     case 0xA001:
+        if (logn < 10) { logn++; MESSAGE_INFO("M176 A001=%02X\n", value); }
         if ((value & 0x20) == 0) value &= 0xC0;
         m176_wramBankSelect = value & 0x03;
         m176_ramInFirstChrBank = (value & 0x04) != 0;
