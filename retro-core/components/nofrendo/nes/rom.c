@@ -107,6 +107,12 @@ rom_t *rom_loadmem(uint8 *data, size_t size)
       size_t data_offset = rom.trainer ? 0x210 : 0x010;
 
       rom.checksum = CRC32(0, rom.data_ptr + data_offset, rom.data_len - data_offset);
+      /* 外星 6M 三国志2霸王的大陆(中文加强版) header=74 misdump */
+      if (rom.checksum == 0x44C20420)
+      {
+         MESSAGE_WARN("ROM: Applying mapper override 74 -> 4 for CRC %08X\n", rom.checksum);
+         rom.mapper_number = 4;
+      }
 
       const db_game_t *entry = games_database;
       while (entry->crc && entry->crc != rom.checksum)

@@ -33,6 +33,8 @@ static struct
 static uint32 reg8000;
 static uint16 vrombase;
 static bool fourscreen;
+static bool waixing_mirror;
+static int m4_mapper;
 
 /*
  * Mapper 176 (FK23C / FS005 / Waixing) - per nesdev wiki INES_Mapper_176
@@ -333,6 +335,36 @@ static uint8 map176_read(uint32 address)
 }
 
 
+static inline uint8 *m4_chr_base(int bank_1k)
+{
+    switch (m4_mapper) {
+    case 74:
+        return (bank_1k == 8 || bank_1k == 9) ? CHR_RAM : CHR_ROM;
+    case 191:
+    case 194:
+        return (bank_1k <= 1) ? CHR_RAM : CHR_ROM;
+    case 192:
+        return (bank_1k >= 8 && bank_1k <= 11) ? CHR_RAM : CHR_ROM;
+    case 195:
+        return (bank_1k <= 3) ? CHR_RAM : CHR_ROM;
+    default:
+        return CHR_ANY;
+    }
+}
+
+static inline void m4_bankvrom(int size, uint32 address, int bank)
+{
+    if (m4_mapper == 74 || m4_mapper == 191 || m4_mapper == 192 || m4_mapper == 194 || m4_mapper == 195) {
+        /* route per 1KB bank */
+        for (int i = 0; i < size; i++) {
+            int b = bank + i;
+            mmc_bankchr(1, address + i * 0x400, b, m4_chr_base(b));
+        }
+    } else {
+        mmc_bankvrom(size, address, bank);
+    }
+}
+
 static void map_write(uint32 address, uint8 value)
 {
     switch (address & 0xE001)
@@ -348,25 +380,25 @@ static void map_write(uint32 address, uint8 value)
         {
         case 0:
             value &= 0xFE;
-            mmc_bankvrom(1, vrombase ^ 0x0000, value);
-            mmc_bankvrom(1, vrombase ^ 0x0400, value + 1);
+            m4_bankvrom(1, vrombase ^ 0x0000, value);
+            m4_bankvrom(1, vrombase ^ 0x0400, value + 1);
             break;
         case 1:
             value &= 0xFE;
-            mmc_bankvrom(1, vrombase ^ 0x0800, value);
-            mmc_bankvrom(1, vrombase ^ 0x0C00, value + 1);
+            m4_bankvrom(1, vrombase ^ 0x0800, value);
+            m4_bankvrom(1, vrombase ^ 0x0C00, value + 1);
             break;
         case 2:
-            mmc_bankvrom(1, vrombase ^ 0x1000, value);
+            m4_bankvrom(1, vrombase ^ 0x1000, value);
             break;
         case 3:
-            mmc_bankvrom(1, vrombase ^ 0x1400, value);
+            m4_bankvrom(1, vrombase ^ 0x1400, value);
             break;
         case 4:
-            mmc_bankvrom(1, vrombase ^ 0x1800, value);
+            m4_bankvrom(1, vrombase ^ 0x1800, value);
             break;
         case 5:
-            mmc_bankvrom(1, vrombase ^ 0x1C00, value);
+            m4_bankvrom(1, vrombase ^ 0x1C00, value);
             break;
         case 6:
             mmc_bankrom(8, (reg8000 & 0x40) ? 0xC000 : 0x8000, value);
@@ -380,6 +412,8 @@ static void map_write(uint32 address, uint8 value)
     case 0xA000:
         if (fourscreen)
             ppu_setmirroring(PPU_MIRROR_FOUR);
+        else if (waixing_mirror && (value & 2))
+            ppu_setmirroring((value & 1) ? PPU_MIRROR_SCR1 : PPU_MIRROR_SCR0);
         else if (value & 1)
             ppu_setmirroring(PPU_MIRROR_HORI);
         else
@@ -446,6 +480,9 @@ static void map_init(rom_t *cart)
     irq.enabled = irq.counter = irq.latch = 0;
     reg8000 = vrombase = 0;
     fourscreen = cart->fourscreen;
+    m4_mapper = cart->mapper_number;
+    waixing_mirror = (m4_mapper == 74 || m4_mapper == 191 || m4_mapper == 192 ||
+                      m4_mapper == 194 || m4_mapper == 195);
 
     is176 = (cart->mapper_number == 176);
     cart176 = cart;
@@ -490,8 +527,22 @@ static void map_init(rom_t *cart)
             cart->prg_ram_banks * 8, cart->chr_ram_banks * 8, cart->prg_rom_banks * 16);
     }
 
+    // MMC3 variants with mixed CHR-ROM/RAM (Waixing boards)
+    if (m4_mapper == 74 || m4_mapper == 191 || m4_mapper == 192 ||
+        m4_mapper == 194 || m4_mapper == 195)
+    {
+        int ram_banks = (cart->mapper_number == 195 || cart->mapper_number == 192) ? 1 : 1; /* 8KB is enough */
+        if (cart->chr_ram_banks < ram_banks) {
+            cart->chr_ram = realloc(cart->chr_ram, 0x2000 * ram_banks);
+            memset(cart->chr_ram, 0, 0x2000 * ram_banks);
+            cart->chr_ram_banks = ram_banks;
+        }
+        MESSAGE_INFO("MMC3 mixed CHR: mapper=%d chr_rom=%dKB chr_ram=%dKB\n",
+            m4_mapper, cart->chr_rom_banks * 8, cart->chr_ram_banks * 8);
+        mmc_bankchr(8, 0x0000, 0, CHR_ANY);
+    }
     // This is a very bad, and hopefully temporary, hack.
-    if (cart->mapper_number != 4)
+    else if (m4_mapper != 4)
     {
         if (cart->chr_rom_banks > 0)
         {
