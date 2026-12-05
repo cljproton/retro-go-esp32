@@ -1,6 +1,7 @@
 #include <rg_system.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "webui.h"
 
 #include <gwenesis.h>
 
@@ -209,6 +210,10 @@ void app_main(void)
     };
 
     app = rg_system_init(AUDIO_SAMPLE_RATE / 2, &handlers, NULL);
+
+    // Start web UI server for in-game access
+    if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+        webui_start();
 
     yfm_enabled = rg_settings_get_number(NS_APP, SETTING_YFM_EMULATION, 1);
     sn76489_enabled = rg_settings_get_number(NS_APP, SETTING_SN76489_EMULATION, 0);

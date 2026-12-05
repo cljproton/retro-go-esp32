@@ -1,6 +1,22 @@
 #include "rg_system.h"
+
+#ifdef RG_WEBUI_LAUNCHER
 #include "gui.h"
 #include "applications.h"
+// 请求处理期间暂停 launcher 渲染
+#define webui_http_lock(v) (gui.http_lock = (v))
+#else
+// 游戏 app 无 launcher GUI 和应用列表，提供最小占位
+static volatile bool webui_http_lock_flag;
+#define webui_http_lock(v) (webui_http_lock_flag = (v))
+#define gui_invalidate() ((void)0)
+typedef struct {
+    const char *short_name, *description, *extensions;
+    struct { const char *roms; } paths;
+} retro_app_t;
+static inline size_t application_list_platforms(const retro_app_t ***p) { if (p) *p = NULL; return 0; }
+static inline const retro_app_t *application_find_platform(const char *n) { return NULL; }
+#endif
 
 #ifdef RG_ENABLE_NETWORKING
 #include <esp_http_server.h>
@@ -147,7 +163,7 @@ static esp_err_t http_api_handler(httpd_req_t *req)
 
     cJSON *response = cJSON_CreateObject();
 
-    gui.http_lock = true;
+    webui_http_lock(true);
 
     if (strcmp(cmd, "list") == 0)
     {
@@ -247,6 +263,22 @@ static esp_err_t http_api_handler(httpd_req_t *req)
                 strlcpy(cfg.dns2, arg6, sizeof(cfg.dns2));
             }
             success = rg_network_wifi_write_config(0, &cfg);
+        }
+    }
+    else if (strcmp(cmd, "volume_get") == 0)
+    {
+        cJSON_AddNumberToObject(response, "volume", rg_audio_get_volume());
+        success = true;
+    }
+    else if (strcmp(cmd, "volume_set") == 0)
+    {
+        // arg1 = volume percentage (0-100)
+        int vol = atoi(arg1);
+        if (vol >= 0 && vol <= 100)
+        {
+            rg_audio_set_volume(vol);
+            rg_settings_commit();
+            success = true;
         }
     }
 #ifdef RG_ENABLE_VPAD_WS
@@ -406,7 +438,7 @@ webdav_dl_done:;
     }
 #endif
 
-    gui.http_lock = false;
+    webui_http_lock(false);
 
     cJSON_AddBoolToObject(response, "success", success);
 
@@ -437,71 +469,111 @@ static esp_err_t http_upload_handler(httpd_req_t *req)
         RG_LOGW("Rejected upload path: %s", filename ? filename : "(null)");
         if (filename)
             free(filename);
-        httpd_resp_sendstr(req, "ERROR");
-        return ESP_FAIL;
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"路径无效，只允许上传到 /sd/roms/平台/文件名\",\"code\":\"BAD_PATH\"}");
+        return ESP_OK;
     }
-    bool dir_ok = rg_storage_mkdir(rg_dirname(filename));
+    const char *dirpath = rg_dirname(filename);
+    bool dir_ok = rg_storage_mkdir(dirpath);
+    if (!dir_ok)
+    {
+        RG_LOGE("mkdir failed for dir: %s", dirpath);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        char resp[160];
+        snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"无法创建目录: %s\",\"code\":\"MKDIR_FAILED\"}", dirpath ? dirpath : "(null)");
+        httpd_resp_sendstr(req, resp);
+        webui_http_lock(false);
+        free(filename);
+        return ESP_OK;
+    }
     RG_LOGI("Receiving file: %s (dir_ok=%d)", filename, (int)dir_ok);
 
-    gui.http_lock = true;
+    webui_http_lock(true);
     rg_task_delay(100);
 
     FILE *fp = fopen(filename, "wb");
+    size_t received = 0;
+    const char *err_code = NULL;
+    char err_msg[192] = {0};
+    int err_errno = 0;
+
     if (!fp)
     {
-        RG_LOGE("fopen failed: errno=%d", errno);
-        gui.http_lock = false;
-        goto _done;
+        err_errno = errno;
+        err_code = "OPEN_FAILED";
+        snprintf(err_msg, sizeof(err_msg), "无法打开文件进行写入（errno=%d），请检查存储是否可用", err_errno);
+        RG_LOGE("fopen failed: %s errno=%d", filename, err_errno);
     }
-
-    size_t received = 0;
-
-    int timeouts = 0;
-    while (received < req->content_len)
+    else
     {
-        int length = httpd_req_recv(req, http_buffer, 0x8000);
-        if (length == HTTPD_SOCK_ERR_TIMEOUT)
+        int timeouts = 0;
+        while (received < req->content_len)
         {
-            if (++timeouts > 12)
+            int length = httpd_req_recv(req, http_buffer, 0x8000);
+            if (length == HTTPD_SOCK_ERR_TIMEOUT)
             {
-                RG_LOGE("Upload recv timeout after %u/%u bytes", (unsigned)received, (unsigned)req->content_len);
+                if (++timeouts > 12)
+                {
+                    err_code = "TIMEOUT";
+                    snprintf(err_msg, sizeof(err_msg), "上传超时，已接收 %u/%u 字节", (unsigned)received, (unsigned)req->content_len);
+                    RG_LOGE("Upload recv timeout after %u/%u bytes", (unsigned)received, (unsigned)req->content_len);
+                    break;
+                }
+                continue;
+            }
+            if (length <= 0)
+            {
+                err_code = "RECV_ERROR";
+                snprintf(err_msg, sizeof(err_msg), "连接中断，已接收 %u/%u 字节", (unsigned)received, (unsigned)req->content_len);
+                RG_LOGE("Upload recv error %d after %u/%u bytes", length, (unsigned)received, (unsigned)req->content_len);
                 break;
             }
-            continue;
+            timeouts = 0;
+            if (!fwrite(http_buffer, length, 1, fp))
+            {
+                err_errno = errno;
+                err_code = "WRITE_FAILED";
+                snprintf(err_msg, sizeof(err_msg), "写入失败，可能存储空间不足（errno=%d, 已接收 %u/%u 字节）", err_errno, (unsigned)received, (unsigned)req->content_len);
+                RG_LOGE("Write failure at %u bytes: errno=%d ferror=%d", (unsigned)received, errno, ferror(fp));
+                break;
+            }
+            received += length;
+            rg_task_yield();
         }
-        if (length <= 0)
-        {
-            RG_LOGE("Upload recv error %d after %u/%u bytes", length, (unsigned)received, (unsigned)req->content_len);
-            break;
-        }
-        timeouts = 0;
-        if (!fwrite(http_buffer, length, 1, fp))
-        {
-            RG_LOGE("Write failure at %u bytes: errno=%d ferror=%d", (unsigned)received, errno, ferror(fp));
-            break;
-        }
-        received += length;
-        rg_task_yield();
+        fclose(fp);
     }
 
-    fclose(fp);
+    success = !err_code && received == req->content_len;
+    if (!success && !err_code)
+    {
+        err_code = "INCOMPLETE";
+        snprintf(err_msg, sizeof(err_msg), "上传未完成，已接收 %u/%u 字节", (unsigned)received, (unsigned)req->content_len);
+        RG_LOGE("Upload incomplete: %u/%u bytes", (unsigned)received, (unsigned)req->content_len);
+    }
 
-    RG_LOGI("Received %d/%d bytes", received, req->content_len);
-    success = received == req->content_len;
-
-    gui.http_lock = false;
+    webui_http_lock(false);
     gui_invalidate();
 
-_done:
+    httpd_resp_set_type(req, "application/json");
     if (!success)
     {
-        RG_LOGE("File receive error!");
-        httpd_resp_sendstr(req, "ERROR");
+        RG_LOGE("File receive error: %s (%s)", err_msg, err_code ? err_code : "UNKNOWN");
         remove(filename);
+        char resp[320];
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":false,\"error\":\"%s\",\"code\":\"%s\",\"received\":%u,\"total\":%u}",
+                 err_msg, err_code ? err_code : "UNKNOWN", (unsigned)received, (unsigned)req->content_len);
+        httpd_resp_set_status(req, (err_code && strcmp(err_code, "TIMEOUT") == 0) ? "408 Request Timeout" : "500 Internal Server Error");
+        httpd_resp_sendstr(req, resp);
         free(filename);
-        return ESP_FAIL;
+        return ESP_OK;
     }
-    httpd_resp_sendstr(req, "OK");
+
+    char resp[96];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"received\":%u,\"total\":%u}", (unsigned)received, (unsigned)req->content_len);
+    httpd_resp_sendstr(req, resp);
     free(filename);
     return ESP_OK;
 }
@@ -513,7 +585,7 @@ static esp_err_t http_download_handler(httpd_req_t *req)
 
     RG_LOGI("Serving file: %s", filename);
 
-    gui.http_lock = true;
+    webui_http_lock(true);
 
     if ((fp = fopen(filename, "rb")))
     {
@@ -541,7 +613,7 @@ static esp_err_t http_download_handler(httpd_req_t *req)
     }
     free(filename);
 
-    gui.http_lock = false;
+    webui_http_lock(false);
 
     return ESP_OK;
 }

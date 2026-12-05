@@ -10,28 +10,9 @@
 #include <esp_wifi.h>
 #endif
 #include <string.h>
-#include "vpad.html.h"
-#include "vpad2.html.h"
 
-static httpd_handle_t vpad_server;
 static bool ws_nodelay = true;
 static uint32_t ws_proc_us[RG_VPAD_MAX_PLAYERS];
-
-static esp_err_t vpad_root_handler(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_send(req, (const char *)vpad_html_gz, vpad_html_gz_len);
-    return ESP_OK;
-}
-
-static esp_err_t vpad2_root_handler(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    httpd_resp_send(req, (const char *)vpad2_html_gz, vpad2_html_gz_len);
-    return ESP_OK;
-}
 
 esp_err_t rg_vpad_ws_handle_frame_player(httpd_req_t *req, unsigned player)
 {
@@ -93,48 +74,10 @@ esp_err_t rg_vpad_ws_handle_frame(httpd_req_t *req)
     return rg_vpad_ws_handle_frame_player(req, 0);
 }
 
-static esp_err_t vpad_ws_handler(httpd_req_t *req)
-{
-    return rg_vpad_ws_handle_frame_player(req, 0);
-}
-
-static esp_err_t vpad2_ws_handler(httpd_req_t *req)
-{
-    return rg_vpad_ws_handle_frame_player(req, 1);
-}
-
-// Launcher runs full webui on port 80; other apps get a minimal vpad server.
+// 完整 WebUI 统一占用端口 80 并注册 /vpad、/vpad2、/ws 端点。
+// 这里保持空实现，避免与 webui 重复起服务导致端口冲突。
 bool rg_vpad_ws_init(void)
 {
-    if (strcmp(RG_PROJECT_APP, "launcher") == 0 || vpad_server)
-        return true;
-
-    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.task_priority = RG_TASK_PRIORITY_6;
-    config.stack_size = 8192;
-    config.server_port = 80;
-    config.uri_match_fn = httpd_uri_match_wildcard;
-    config.max_open_sockets = 4;
-    config.lru_purge_enable = true;
-
-    if (httpd_start(&vpad_server, &config) != ESP_OK)
-    {
-        RG_LOGW("VPAD WS: failed to start httpd");
-        return false;
-    }
-
-    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
-        .uri = "/vpad", .method = HTTP_GET, .handler = vpad_root_handler});
-    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
-        .uri = "/vpad/ws", .method = HTTP_GET, .handler = vpad_ws_handler, .is_websocket = true});
-    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
-        .uri = "/vpad2", .method = HTTP_GET, .handler = vpad2_root_handler});
-    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
-        .uri = "/vpad2/ws", .method = HTTP_GET, .handler = vpad2_ws_handler, .is_websocket = true});
-    httpd_register_uri_handler(vpad_server, &(httpd_uri_t){
-        .uri = "/ws", .method = HTTP_GET, .handler = vpad_ws_handler, .is_websocket = true});
-
-    RG_LOGI("VPAD WS: started on port 80");
     return true;
 }
 

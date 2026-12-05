@@ -1,5 +1,6 @@
 #include <rg_system.h>
 #include <string.h>
+#include "webui.h"
 
 #define AUDIO_SAMPLE_RATE (32000)
 #define AUDIO_BUFFER_LENGTH (AUDIO_SAMPLE_RATE / 60 + 1)
@@ -443,6 +444,8 @@ void app_main(void)
     };
 
     app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
+    if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+        webui_start();
     // This is probably not right, but the emulator outputs 440 samples per frame??
     rg_system_set_tick_rate(55);
 

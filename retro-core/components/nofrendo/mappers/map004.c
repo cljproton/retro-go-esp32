@@ -34,6 +34,289 @@ static uint32 reg8000;
 static uint16 vrombase;
 static bool fourscreen;
 
+/*
+ * Mapper 176 (FK23C / FS005 / Waixing) - per nesdev wiki INES_Mapper_176
+ * https://www.nesdev.org/wiki/INES_Mapper_176
+ * Submapper 2 (FS005): $5000-$5003, $A001 RAM config, MMC3 regs at $8000/$8001
+ */
+
+static bool  is176;
+static rom_t *cart176;
+/* FS005 / Submapper 2 (FK23C) - aligned with Mesen2 Fk23C */
+static uint8 m176_prgBankingMode;
+static uint8 m176_outerChrBankSize;
+static bool  m176_selectChrRam;
+static bool  m176_mmc3ChrMode;
+static bool  m176_cnromChrMode;
+static uint16 m176_prgBaseBits;
+static uint8  m176_chrBaseBits;
+static bool  m176_extendedMmc3Mode;
+static uint8  m176_wramBankSelect;
+static bool  m176_ramInFirstChrBank;
+static bool  m176_allowSingleScreenMirroring;
+static bool  m176_fk23RegistersEnabled;
+static bool  m176_wramConfigEnabled;
+static bool  m176_wramEnabled;
+static bool  m176_wramWriteProtected;
+static bool  m176_invertPrgA14;
+static bool  m176_invertChrA12;
+static uint8  m176_currentRegister;
+static uint8  m176_mirroringReg;
+static uint8  m176_cnromChrReg;
+static uint8  m176_mmc3Regs[12];
+
+static void m176_update_pages(void)
+{
+    if (!cart176 || !cart176->prg_ram) return;
+
+    if (m176_wramConfigEnabled) {
+        uint8 bank = m176_wramBankSelect & 0x03;
+        uint8 next = (bank + 1) & 0x03;
+        if (cart176->prg_ram_banks >= 4) {
+            uint8 *w0 = cart176->prg_ram + bank * 0x2000;
+            uint8 *w1 = cart176->prg_ram + next * 0x2000;
+            mem_setpage(0x6000 >> MEM_PAGESHIFT, w0);
+            mem_setpage(0x6800 >> MEM_PAGESHIFT, w0 + 0x800);
+            mem_setpage(0x7000 >> MEM_PAGESHIFT, w0 + 0x1000);
+            mem_setpage(0x7800 >> MEM_PAGESHIFT, w0 + 0x1800);
+            if (m176_fk23RegistersEnabled) {
+                mem_setpage(0x5000 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+                mem_setpage(0x5800 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+            } else {
+                /* $5000-$5FFF = second 4KB of next WRAM bank */
+                mem_setpage(0x5000 >> MEM_PAGESHIFT, w1 + 0x1000);
+                mem_setpage(0x5800 >> MEM_PAGESHIFT, w1 + 0x1800);
+            }
+        }
+    } else {
+        /* Normal WRAM at $6000-$7FFF */
+        uint8 *w0 = cart176->prg_ram;
+        if (m176_wramEnabled && w0) {
+            mem_setpage(0x6000 >> MEM_PAGESHIFT, w0);
+            mem_setpage(0x6800 >> MEM_PAGESHIFT, w0 + 0x800);
+            mem_setpage(0x7000 >> MEM_PAGESHIFT, w0 + 0x1000);
+            mem_setpage(0x7800 >> MEM_PAGESHIFT, w0 + 0x1800);
+        } else {
+            mem_setpage(0x6000 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+            mem_setpage(0x6800 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+            mem_setpage(0x7000 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+            mem_setpage(0x7800 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+        }
+        mem_setpage(0x5000 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+        mem_setpage(0x5800 >> MEM_PAGESHIFT, MEM_PAGE_NOT_MAPPED);
+    }
+}
+
+static inline uint8 *m176_chr_type(uint16 page)
+{
+    /* Mesen2: useChrRam when !HasChrRom() || (selectChrRam&&chrRam) || (wramConfigEnabled&&ramInFirstChrBank&&page<=7) */
+    if (cart176->chr_rom_banks == 0) return CHR_RAM;
+    if (m176_selectChrRam && cart176->chr_ram_banks > 0) return CHR_RAM;
+    if (m176_wramConfigEnabled && m176_ramInFirstChrBank && page <= 7 && cart176->chr_ram_banks > 0) return CHR_RAM;
+    return CHR_ROM;
+}
+
+static void m176_select_chr(uint16 slot, uint16 page)
+{
+    mmc_bankchr(1, slot * 0x400, page, m176_chr_type(page));
+}
+
+static void m176_update_chr(void)
+{
+    if (!m176_mmc3ChrMode) {
+        /* CNROM/NROM CHR mode */
+        uint16 innerMask = m176_cnromChrMode ? (m176_outerChrBankSize ? 1 : 3) : 0;
+        for (int i = 0; i < 8; i++) {
+            uint16 page = (((m176_cnromChrReg & innerMask) | (uint16)m176_chrBaseBits) << 3) + i;
+            m176_select_chr(i, page);
+        }
+    } else {
+        uint8 swap = m176_invertChrA12 ? 0x04 : 0;
+        if (m176_extendedMmc3Mode) {
+            uint16 outer = ((uint16)m176_chrBaseBits << 3);
+            m176_select_chr(0 ^ swap, (uint16)m176_mmc3Regs[0] | outer);
+            m176_select_chr(1 ^ swap, (uint16)m176_mmc3Regs[10] | outer);
+            m176_select_chr(2 ^ swap, (uint16)m176_mmc3Regs[1] | outer);
+            m176_select_chr(3 ^ swap, (uint16)m176_mmc3Regs[11] | outer);
+            m176_select_chr(4 ^ swap, (uint16)m176_mmc3Regs[2] | outer);
+            m176_select_chr(5 ^ swap, (uint16)m176_mmc3Regs[3] | outer);
+            m176_select_chr(6 ^ swap, (uint16)m176_mmc3Regs[4] | outer);
+            m176_select_chr(7 ^ swap, (uint16)m176_mmc3Regs[5] | outer);
+        } else {
+            uint8 innerMask = m176_outerChrBankSize ? 0x7F : 0xFF;
+            uint16 outer = (((uint16)m176_chrBaseBits << 3) & ~innerMask);
+            m176_select_chr(0 ^ swap, (((uint16)m176_mmc3Regs[0] & 0xFE) & innerMask) | outer);
+            m176_select_chr(1 ^ swap, (((uint16)m176_mmc3Regs[0] | 0x01) & innerMask) | outer);
+            m176_select_chr(2 ^ swap, (((uint16)m176_mmc3Regs[1] & 0xFE) & innerMask) | outer);
+            m176_select_chr(3 ^ swap, (((uint16)m176_mmc3Regs[1] | 0x01) & innerMask) | outer);
+            m176_select_chr(4 ^ swap, ((uint16)m176_mmc3Regs[2] & innerMask) | outer);
+            m176_select_chr(5 ^ swap, ((uint16)m176_mmc3Regs[3] & innerMask) | outer);
+            m176_select_chr(6 ^ swap, ((uint16)m176_mmc3Regs[4] & innerMask) | outer);
+            m176_select_chr(7 ^ swap, ((uint16)m176_mmc3Regs[5] & innerMask) | outer);
+        }
+    }
+}
+
+static void m176_update_prg(void)
+{
+    switch (m176_prgBankingMode) {
+    case 0:
+    case 1:
+    case 2:
+        if (m176_extendedMmc3Mode) {
+            uint8 swap = m176_invertPrgA14 ? 2 : 0;
+            uint16 outer = (m176_prgBaseBits << 1);
+            mmc_bankprg(8, 0x8000 ^ (swap << 12), outer | m176_mmc3Regs[6], PRG_ROM);
+            mmc_bankprg(8, 0xA000,                  outer | m176_mmc3Regs[7], PRG_ROM);
+            mmc_bankprg(8, 0xC000 ^ (swap << 12),   outer | m176_mmc3Regs[8], PRG_ROM);
+            mmc_bankprg(8, 0xE000,                  outer | m176_mmc3Regs[9], PRG_ROM);
+        } else {
+            uint8 swap = m176_invertPrgA14 ? 2 : 0;
+            uint8 innerMask = 0x3F >> m176_prgBankingMode;
+            uint16 outer = (m176_prgBaseBits << 1) & ~innerMask;
+            mmc_bankprg(8, 0x8000 ^ (swap << 12), outer | (m176_mmc3Regs[6] & innerMask), PRG_ROM);
+            mmc_bankprg(8, 0xA000,                  outer | (m176_mmc3Regs[7] & innerMask), PRG_ROM);
+            mmc_bankprg(8, 0xC000 ^ (swap << 12),   outer | (0xFE & innerMask),              PRG_ROM);
+            mmc_bankprg(8, 0xE000,                  outer | (0xFF & innerMask),              PRG_ROM);
+        }
+        break;
+    case 3:
+        mmc_bankrom(16, 0x8000, m176_prgBaseBits);
+        mmc_bankrom(16, 0xC000, m176_prgBaseBits);
+        break;
+    case 4:
+        mmc_bankrom(32, 0x8000, (m176_prgBaseBits & 0xFFE) >> 1);
+        break;
+    default:
+        break;
+    }
+}
+
+static void m176_update_mirroring(void)
+{
+    uint8 m = m176_mirroringReg & (m176_allowSingleScreenMirroring ? 0x03 : 0x01);
+    if (fourscreen) ppu_setmirroring(PPU_MIRROR_FOUR);
+    else if (m == 0) ppu_setmirroring(PPU_MIRROR_VERT);
+    else if (m == 1) ppu_setmirroring(PPU_MIRROR_HORI);
+    else if (m == 2) ppu_setmirroring(PPU_MIRROR_SCR0);
+    else ppu_setmirroring(PPU_MIRROR_SCR1);
+}
+
+static void m176_sync(void)
+{
+    m176_update_prg();
+    m176_update_chr();
+    m176_update_mirroring();
+    m176_update_pages();
+}
+
+static void map176_write(uint32 address, uint8 value)
+{
+    if (!is176) return;
+
+    if (address < 0x8000) {
+        /* $5000-$5FFF: FK23C regs when enabled, else WRAM (upper 4KB of next bank) */
+        if (m176_fk23RegistersEnabled || !m176_wramConfigEnabled) {
+            if ((address & 0x5010) != 0x5010) return;
+            switch (address & 0x03) {
+            case 0:
+                m176_prgBankingMode = value & 0x07;
+                m176_outerChrBankSize = (value & 0x10) >> 4;
+                m176_selectChrRam = (value & 0x20) != 0;
+                m176_mmc3ChrMode = (value & 0x40) == 0;
+                m176_prgBaseBits = (m176_prgBaseBits & ~0x180) | ((value & 0x80) << 1) | ((value & 0x08) << 4);
+                break;
+            case 1:
+                m176_prgBaseBits = (m176_prgBaseBits & ~0x7F) | (value & 0x7F);
+                break;
+            case 2:
+                m176_prgBaseBits = (m176_prgBaseBits & ~0x200) | ((value & 0x40) << 3);
+                m176_chrBaseBits = value;
+                m176_cnromChrReg = 0;
+                break;
+            case 3:
+                m176_extendedMmc3Mode = (value & 0x02) != 0;
+                m176_cnromChrMode = (value & 0x44) != 0;
+                break;
+            }
+            m176_sync();
+        } else {
+            /* FK23 regs disabled, $5000-$5FFF maps to second 4KB of WRAM bank (wramBankSelect+1) */
+            if (cart176 && cart176->prg_ram && cart176->prg_ram_banks >= 4) {
+                uint8 next = ((m176_wramBankSelect & 0x03) + 1) & 0x03;
+                cart176->prg_ram[next * 0x2000 + 0x1000 + (address & 0x0FFF)] = value;
+            }
+        }
+        return;
+    }
+
+    /* $8000-$FFFF */
+    if (m176_cnromChrMode && (address <= 0x9FFF || address >= 0xC000)) {
+        m176_cnromChrReg = value & 0x03;
+        m176_update_chr();
+    }
+
+    switch (address & 0xE001) {
+    case 0x8000:
+        m176_invertPrgA14 = (value & 0x40) != 0;
+        m176_invertChrA12 = (value & 0x80) != 0;
+        m176_currentRegister = value & 0x0F;
+        m176_sync();
+        break;
+    case 0x8001: {
+        uint8 reg = m176_currentRegister & (m176_extendedMmc3Mode ? 0x0F : 0x07);
+        if (reg < 12) {
+            m176_mmc3Regs[reg] = value;
+            m176_sync();
+        }
+        break;
+    }
+    case 0xA000:
+        m176_mirroringReg = value & 0x03;
+        m176_update_mirroring();
+        break;
+    case 0xA001:
+        if ((value & 0x20) == 0) value &= 0xC0;
+        m176_wramBankSelect = value & 0x03;
+        m176_ramInFirstChrBank = (value & 0x04) != 0;
+        m176_allowSingleScreenMirroring = (value & 0x08) != 0;
+        m176_wramConfigEnabled = (value & 0x20) != 0;
+        m176_fk23RegistersEnabled = (value & 0x40) != 0;
+        m176_wramWriteProtected = (value & 0x40) != 0;
+        m176_wramEnabled = (value & 0x80) != 0;
+        m176_sync();
+        break;
+    case 0xC000:
+        irq.latch = value;
+        break;
+    case 0xC001:
+        irq.counter = 0;
+        irq.enabled = true;
+        break;
+    case 0xE000:
+        irq.enabled = false;
+        break;
+    case 0xE001:
+        irq.enabled = true;
+        break;
+    }
+}
+
+static uint8 map176_read(uint32 address)
+{
+    if (!is176) return 0xFF;
+    if (address >= 0x5000 && address <= 0x5FFF) {
+        if (m176_wramConfigEnabled && !m176_fk23RegistersEnabled) {
+            if (cart176 && cart176->prg_ram && cart176->prg_ram_banks >= 4) {
+                uint8 next = ((m176_wramBankSelect & 0x03) + 1) & 0x03;
+                return cart176->prg_ram[next * 0x2000 + 0x1000 + (address & 0x0FFF)];
+            }
+        }
+        return 0xFF;
+    }
+    return 0xFF;
+}
+
 
 static void map_write(uint32 address, uint8 value)
 {
@@ -53,33 +336,26 @@ static void map_write(uint32 address, uint8 value)
             mmc_bankvrom(1, vrombase ^ 0x0000, value);
             mmc_bankvrom(1, vrombase ^ 0x0400, value + 1);
             break;
-
         case 1:
             value &= 0xFE;
             mmc_bankvrom(1, vrombase ^ 0x0800, value);
             mmc_bankvrom(1, vrombase ^ 0x0C00, value + 1);
             break;
-
         case 2:
             mmc_bankvrom(1, vrombase ^ 0x1000, value);
             break;
-
         case 3:
             mmc_bankvrom(1, vrombase ^ 0x1400, value);
             break;
-
         case 4:
             mmc_bankvrom(1, vrombase ^ 0x1800, value);
             break;
-
         case 5:
             mmc_bankvrom(1, vrombase ^ 0x1C00, value);
             break;
-
         case 6:
             mmc_bankrom(8, (reg8000 & 0x40) ? 0xC000 : 0x8000, value);
             break;
-
         case 7:
             mmc_bankrom(8, 0xA000, value);
             break;
@@ -97,15 +373,14 @@ static void map_write(uint32 address, uint8 value)
 
     case 0xA001:
         /* Save RAM enable / disable */
-        /* Messes up Startropics I/II if implemented -- bah */
         break;
 
     case 0xC000:
-        irq.latch = value; //  - 1
+        irq.latch = value;
         break;
 
     case 0xC001:
-        irq.counter = 0; // Trigger reload
+        irq.counter = 0;
         break;
 
     case 0xE000:
@@ -114,10 +389,6 @@ static void map_write(uint32 address, uint8 value)
 
     case 0xE001:
         irq.enabled = true;
-        break;
-
-    default:
-        MESSAGE_DEBUG("map004: unhandled write: address=%p, value=0x%x\n", (void*)address, value);
         break;
     }
 }
@@ -161,6 +432,49 @@ static void map_init(rom_t *cart)
     reg8000 = vrombase = 0;
     fourscreen = cart->fourscreen;
 
+    is176 = (cart->mapper_number == 176);
+    cart176 = cart;
+
+    if (is176)
+    {
+        /* FK23C/FS005 (submapper 2) - Mesen2 Fk23C aligned */
+        uint8 *wram = realloc(cart->prg_ram, 0x8000);
+        if (wram) {
+            size_t oldsz = cart->prg_ram_banks * ROM_PRG_BANK_SIZE;
+            if (oldsz < 0x8000) memset(wram + oldsz, 0, 0x8000 - oldsz);
+            cart->prg_ram = wram;
+            cart->prg_ram_banks = 4;
+        }
+
+        m176_prgBankingMode = 0;
+        m176_outerChrBankSize = 0;
+        m176_selectChrRam = false;
+        m176_mmc3ChrMode = true;
+        m176_cnromChrMode = false;
+        m176_prgBaseBits = 0;
+        m176_chrBaseBits = 0;
+        m176_extendedMmc3Mode = false;
+        m176_wramBankSelect = 0;
+        m176_ramInFirstChrBank = false;
+        m176_allowSingleScreenMirroring = false;
+        m176_fk23RegistersEnabled = false;
+        m176_wramConfigEnabled = false;
+        m176_wramEnabled = true;  /* pragmatic default for FS005; A001/config will refine */
+        m176_wramWriteProtected = false;
+        m176_invertPrgA14 = false;
+        m176_invertChrA12 = false;
+        m176_currentRegister = 0;
+        m176_mirroringReg = 0;
+        m176_cnromChrReg = 0;
+        const uint8 initv[12] = {0,2,4,5,6,7,0,1,0xFE,0xFF,0xFF,0xFF};
+        for (int i = 0; i < 12; i++) m176_mmc3Regs[i] = initv[i];
+
+        mmc_bankprg(8, 0x6000, 0, PRG_RAM);
+        m176_sync();
+        MESSAGE_INFO("MMC176/FK23C: enabled (wram=%dKB chr_ram=%dKB prg=%dKB)\n",
+            cart->prg_ram_banks * 8, cart->chr_ram_banks * 8, cart->prg_rom_banks * 16);
+    }
+
     // This is a very bad, and hopefully temporary, hack.
     if (cart->mapper_number != 4)
     {
@@ -172,7 +486,9 @@ static void map_init(rom_t *cart)
             // This will prevent re-triggering on reset as well as make CHR_ANY=>CHR_RAM
             cart->chr_rom_banks = 0;
         }
-        memcpy(cart->chr_ram, cart->chr_rom, 0x2000 * cart->chr_ram_banks);
+        // CHR-RAM 游戏（chr_rom_banks == 0）没有 chr_rom，跳过拷贝
+        if (cart->chr_rom)
+            memcpy(cart->chr_ram, cart->chr_rom, 0x2000 * cart->chr_ram_banks);
         mmc_bankchr(8, 0x0000, 0, CHR_RAM);
     }
 }
@@ -229,15 +545,19 @@ mapintf_t map119_intf =
 mapintf_t map176_intf =
 {
     .number     = 176,
-    .name       = "MMC3-Alt",
+    .name       = "FK23C/MMC3",
     .init       = map_init,
     .vblank     = NULL,
     .hblank     = map_hblank,
     .get_state  = map_getstate,
     .set_state  = map_setstate,
-    .mem_read   = {},
+    .mem_read   = {
+        { 0x5000, 0x5FFF, map176_read }
+    },
     .mem_write  = {
-        { 0x8000, 0xFFFF, map_write }
+        { 0x5000, 0x5FFF, map176_write },
+        { 0x8000, 0xFFFF, map176_write },
+        { 0xA001, 0xA001, map176_write }
     },
 };
 

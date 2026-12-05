@@ -892,6 +892,11 @@ void rg_system_tick(int busyTime)
             next_volume_repeat = now + 150000; // repeat rate
         }
     }
+    else if (prev_gamepad & (RG_KEY_VOLUP | RG_KEY_VOLDOWN))
+    {
+        // 按键释放时落盘，避免每一步进都写 flash
+        rg_settings_commit();
+    }
 
     prev_gamepad = gamepad;
     statistics.lastTick = rg_system_timer();

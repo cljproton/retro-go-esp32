@@ -153,6 +153,7 @@ double rg_settings_get_number(const char *section, const char *key, double defau
 
 void rg_settings_set_number(const char *section, const char *key, double value)
 {
+    json_root(section, 1); // Mark namespace as changed
     update_value(section, key, cJSON_CreateNumber(value));
 }
 

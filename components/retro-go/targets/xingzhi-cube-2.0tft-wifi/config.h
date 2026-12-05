@@ -1,8 +1,15 @@
 // Target definition: 无名科技 星智 Cube 2.0 TFT WiFi
 #define RG_TARGET_NAME             "XINGZHI-CUBE-2.0TFT-WIFI"
 
-// 没有 SD 卡，配置和已下载 ROM 都放在 flash 的 vfs 分区
+// TF卡(SDSPI)优先，未插卡回退到内部 flash vfs 分区。
+// 引脚为同厂商 xingzhi-abs-2.0 候选值，需实板验证。
 #define RG_STORAGE_ROOT             "/sd"
+#define RG_STORAGE_SDSPI_HOST       SPI2_HOST
+#define RG_STORAGE_SDSPI_SPEED      SDMMC_FREQ_DEFAULT
+#define RG_GPIO_SDSPI_MISO          GPIO_NUM_39
+#define RG_GPIO_SDSPI_MOSI          GPIO_NUM_40
+#define RG_GPIO_SDSPI_CLK           GPIO_NUM_38
+#define RG_GPIO_SDSPI_CS            GPIO_NUM_46
 #define RG_STORAGE_FLASH_PARTITION  "vfs"
 
 // Audio: ES8311 codec over I2C, I2S 由 esp_driver_i2s 驱动（参考 xiaozhi: 24kHz, I2S master 输出 MCLK）

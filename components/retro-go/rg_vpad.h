@@ -9,6 +9,14 @@
 #define RG_VPAD_PULSE_US 100000
 #define RG_VPAD_MAX_PLAYERS 2
 
+// Key repeat settings (can be overridden in target config.h)
+#ifndef RG_VPAD_REPEAT_DELAY_US
+#define RG_VPAD_REPEAT_DELAY_US 500000  // Initial delay before repeat starts (500ms)
+#endif
+#ifndef RG_VPAD_REPEAT_RATE_US
+#define RG_VPAD_REPEAT_RATE_US 100000   // Repeat rate once started (100ms = 10Hz)
+#endif
+
 typedef enum
 {
     RG_VPAD_SRC_UDP = 0,

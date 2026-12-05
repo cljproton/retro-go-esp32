@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <string.h>
 #include <errno.h>
+#include "webui.h"
 #include <doomtype.h>
 #include <doomstat.h>
 #include <doomdef.h>
@@ -542,6 +543,8 @@ void app_main()
     };
 
     app = rg_system_init(AUDIO_SAMPLE_RATE, &handlers, NULL);
+    if (rg_settings_get_number(NS_APP, SETTING_WEBUI, true))
+        webui_start();
     rg_system_set_tick_rate(TICRATE);
 
     SCREENWIDTH = RG_MIN(rg_display_get_width(), MAX_SCREENWIDTH);

@@ -33,6 +33,7 @@
 #endif
 
 static bool disk_mounted = false;
+static bool disk_is_flash = false;
 #if defined(RG_STORAGE_SDSPI_HOST) || defined(RG_STORAGE_SDMMC_HOST)
 static sdmmc_card_t *card_handle = NULL;
 #endif
@@ -67,10 +68,19 @@ void rg_storage_init(void)
 {
     RG_ASSERT(!disk_mounted, "Storage already initialized!");
     int error_code = -1;
+    bool using_flash = false;
 
 #if defined(RG_STORAGE_SDSPI_HOST)
 
-    RG_LOGI("Looking for SD Card using SDSPI...");
+    RG_LOGI("Looking for SD Card using SDSPI... (host=%d, miso=%d, mosi=%d, clk=%d, cs=%d)",
+            RG_STORAGE_SDSPI_HOST, RG_GPIO_SDSPI_MISO, RG_GPIO_SDSPI_MOSI, RG_GPIO_SDSPI_CLK, RG_GPIO_SDSPI_CS);
+
+    // Enable internal pull-ups on SDSPI pins (required for ESP32-S3 SDSPI per ESP-IDF docs)
+    // CMD (MOSI) and DATA0 (MISO) need pull-ups for SPI/1-bit SD mode
+    gpio_set_pull_mode(RG_GPIO_SDSPI_MOSI, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(RG_GPIO_SDSPI_MISO, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(RG_GPIO_SDSPI_CLK, GPIO_PULLUP_ONLY);
+    gpio_set_pull_mode(RG_GPIO_SDSPI_CS, GPIO_PULLUP_ONLY);
 
     spi_bus_config_t bus_cfg = {
         .mosi_io_num = RG_GPIO_SDSPI_MOSI,
@@ -78,20 +88,33 @@ void rg_storage_init(void)
         .sclk_io_num = RG_GPIO_SDSPI_CLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
+        .max_transfer_sz = 4096,
     };
 
-    esp_err_t err = spi_bus_initialize(RG_STORAGE_SDSPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK) // check but do not abort, let esp_vfs_fat_sdspi_mount decide
-        RG_LOGW("SPI bus init failed (0x%x)", err);
+    // Retry SPI bus initialization a few times (handles power-on timing issues)
+    esp_err_t err;
+    for (int spi_retry = 0; spi_retry < 3; ++spi_retry) {
+        err = spi_bus_initialize(RG_STORAGE_SDSPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+        if (err == ESP_OK) break;
+        RG_LOGW("SPI bus init failed (0x%x), retry %d/3", err, spi_retry + 1);
+        rg_task_delay(50);
+    }
+    if (err != ESP_OK) {
+        RG_LOGW("SPI bus init failed after retries (0x%x)", err);
+    }
 
+    // Give SD card time to power up and stabilize
+    rg_task_delay(100);
+
+    // Try multiple mount strategies for better compatibility
     sdmmc_host_t host_config = SDSPI_HOST_DEFAULT();
     host_config.slot = RG_STORAGE_SDSPI_HOST;
-    host_config.max_freq_khz = RG_STORAGE_SDSPI_SPEED;
     host_config.do_transaction = &sdcard_do_transaction;
 
     sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.host_id = RG_STORAGE_SDSPI_HOST;
     slot_config.gpio_cs = RG_GPIO_SDSPI_CS;
+    slot_config.wait_for_miso = 50; // 50ms wait for MISO
 
     // If we're using esp-idf >= 5.0 and the SPI bus is not shared, we must keep the SD card selected
     // to work around slow accesses. (https://github.com/espressif/esp-idf/issues/10493)
@@ -104,17 +127,48 @@ void rg_storage_init(void)
     esp_vfs_fat_mount_config_t mount_config = {
         .format_if_mount_failed = false,
         .max_files = 4,
-        .allocation_unit_size = 0,
+        .allocation_unit_size = 16 * 1024, // 16KB clusters for better performance
     };
 
-    err = esp_vfs_fat_sdspi_mount(RG_STORAGE_ROOT, &host_config, &slot_config, &mount_config, &card_handle);
-    if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_INVALID_CRC)
-    {
-        RG_LOGW("SD Card mounting failed (0x%x), retrying at lower speed...\n", err);
-        host_config.max_freq_khz = SDMMC_FREQ_PROBING;
-        err = esp_vfs_fat_sdspi_mount(RG_STORAGE_ROOT, &host_config, &slot_config, &mount_config, &card_handle);
+    // Try multiple frequencies for better compatibility with various SD cards
+    int frequencies[] = {SDMMC_FREQ_PROBING, 10000, RG_STORAGE_SDSPI_SPEED, 5000};
+    int freq_count = sizeof(frequencies) / sizeof(frequencies[0]);
+    error_code = -1;
+
+    for (int freq_idx = 0; freq_idx < freq_count; ++freq_idx) {
+        host_config.max_freq_khz = frequencies[freq_idx];
+        RG_LOGI("Mounting SD card at %s (freq=%dkHz, attempt %d/%d)...", 
+                RG_STORAGE_ROOT, frequencies[freq_idx], freq_idx + 1, freq_count);
+        
+        // Try up to 2 times per frequency
+        for (int mount_retry = 0; mount_retry < 2; ++mount_retry) {
+            err = esp_vfs_fat_sdspi_mount(RG_STORAGE_ROOT, &host_config, &slot_config, &mount_config, &card_handle);
+            if (err == ESP_OK) {
+                error_code = 0;
+                break;
+            }
+            // Only retry on transient errors
+            if (err != ESP_ERR_TIMEOUT && err != ESP_ERR_INVALID_RESPONSE && err != ESP_ERR_INVALID_CRC) {
+                break;
+            }
+            if (mount_retry == 0) {
+                RG_LOGW("SD mount transient error (0x%x), retrying...", err);
+                rg_task_delay(100);
+            }
+        }
+        if (error_code == 0) {
+            RG_LOGI("SD card mounted successfully at %dkHz", frequencies[freq_idx]);
+            break;
+        }
+        RG_LOGW("Failed at %dkHz (0x%x), trying next frequency...", frequencies[freq_idx], err);
+        rg_task_delay(200); // Longer delay between frequency changes
     }
-    error_code = (int)err;
+
+    if (error_code == 0) {
+        RG_LOGI("SDSPI mount result: OK, card_handle=%p", card_handle);
+    } else {
+        RG_LOGE("SDSPI mount failed after all attempts: 0x%x", err);
+    }
 
 #elif defined(RG_STORAGE_SDMMC_HOST)
 
@@ -169,23 +223,30 @@ void rg_storage_init(void)
 
     if (error_code) // only if no previous storage was successfully mounted already
     {
-        RG_LOGI("Looking for an internal flash partition labelled '%s' to mount for storage...", RG_STORAGE_FLASH_PARTITION);
+        RG_LOGI("FLASH FALLBACK: Looking for internal flash partition '%s'...", RG_STORAGE_FLASH_PARTITION);
 
         esp_vfs_fat_mount_config_t mount_config = {
-            .format_if_mount_failed = true, // if mount failed, it's probably because it's a clean install so the partition hasn't been formatted yet
-            .max_files = 4, // must be initialized, otherwise it will be 0, which doesn't make sense, and will trigger an ESP_ERR_NO_MEM error
+            .format_if_mount_failed = true,
+            .max_files = 4,
         };
 
         esp_err_t err = esp_vfs_fat_spiflash_mount(RG_STORAGE_ROOT, RG_STORAGE_FLASH_PARTITION, &mount_config, &wl_handle);
         error_code = (int)err;
+        using_flash = (error_code == 0);
+        RG_LOGI("FLASH FALLBACK result: error_code=%d", error_code);
+    }
+    else
+    {
+        RG_LOGI("FLASH FALLBACK: skipped (SDSPI/SDMMC succeeded)");
     }
 
 #endif
 
     disk_mounted = !error_code;
+    disk_is_flash = using_flash;
 
 #if defined(RG_STORAGE_FLASH_PARTITION)
-    if (disk_mounted)
+    if (disk_mounted && using_flash)
     {
         if (mkdir(RG_STORAGE_ROOT "/.rg_wtest", 0777) != 0 && errno == EACCES)
         {
@@ -204,10 +265,25 @@ void rg_storage_init(void)
     }
 #endif
 
-    if (disk_mounted)
+    if (disk_mounted) {
         RG_LOGI("Storage mounted at %s.", RG_STORAGE_ROOT);
-    else
+        // Create marker file to indicate active backend
+        FILE *f = fopen("/sd/.storage_backend", "w");
+        if (f) {
+#if defined(RG_STORAGE_SDSPI_HOST)
+            fprintf(f, "SDSPI\n");
+#elif defined(RG_STORAGE_SDMMC_HOST)
+            fprintf(f, "SDMMC\n");
+#elif defined(RG_STORAGE_FLASH_PARTITION)
+            fprintf(f, "FLASH_VFS\n");
+#else
+            fprintf(f, "HOST_STDLIB\n");
+#endif
+            fclose(f);
+        }
+    } else {
         RG_LOGE("Storage mounting failed! err=0x%x", error_code);
+    }
 }
 
 void rg_storage_deinit(void)
@@ -248,6 +324,11 @@ void rg_storage_deinit(void)
 bool rg_storage_format(void)
 {
 #if defined(RG_STORAGE_FLASH_PARTITION)
+    if (!disk_is_flash && disk_mounted)
+    {
+        RG_LOGE("format_sd refused: active storage backend is not flash");
+        return false;
+    }
     RG_LOGW("Formatting flash storage partition '%s'...", RG_STORAGE_FLASH_PARTITION);
     rg_storage_deinit();
 
