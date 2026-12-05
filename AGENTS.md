@@ -18,6 +18,9 @@
 - Volume keys: `RG_KEY_VOLUP/VOLDOWN` exist; xingzhi-cube ADC1 CH1 is mapped to volume ± and handled globally in `rg_system_tick` (350ms initial, 150ms repeat, ±5%).
 - NES mapper 176 (FS005/Sub2, e.g. “上海大亨/大富翁2”)：按 Mesen2 `Fk23C` 语义实现（$A001 bit6=外部寄存器使能/bit5=WRAM 配置/bit0-1=WRAM bank；$5000-$5FFF 在 outer regs 禁用时映射到 WRAM bank 的后 4KB；MMC3/CNROM CHR 模式）。OAM DMA（$4014）不要用 `ppu.oam_addr` 作为写入索引，否则游戏留下非 0 OAMADDR 会导致 OAM 错位 1 字节、精灵消失。
 
+- Web 虚拟手柄：`/vpad`=P1(`/vpad/ws`)、`/vpad2`=P2(`/vpad2/ws`)。ESP-IDF WS 收帧需两步：先 `httpd_ws_recv_frame(req,&frame,0)` 取长度，再分配缓冲读取；一次性传大 buffer 在当前实现上会拿到全 0 payload。WS 帧回调里 `req->uri` 可能为空，玩家路由用 `httpd_uri_t.user_ctx` 绑定。
+- NES (nofrendo)：`input_init()` 里 port1 必须 `input_connect(1, NES_JOYPAD)`；若为 `NES_NOTHING`，`input_update(1,...)` 写入的 P2 状态会被 `input_read()` 忽略（游戏内 P2 无反应）。
+
 ## Misc
 - Firmware version comes from `git describe --tags --abbrev=5 --dirty --always`; crash log at `/sd/crash.log`, backtrace via `xtensa-esp32-elf-addr2line -ifCe <app>/build/<app>.elf`.
 - UI strings: wrap in `_()`, add to `components/retro-go/translations.h` and the enum in `rg_localization.h`; `python tools/rg_locate_str.py` reports missing ones. Details: BUILDING.md / PORTING.md / THEMING.md / LOCALIZATION.md.

@@ -68,13 +68,11 @@ static esp_err_t vpad2_root_handler(httpd_req_t *req)
 
 static esp_err_t vpad_ws_handler(httpd_req_t *req)
 {
-    return rg_vpad_ws_handle_frame_player(req, 0);
+    unsigned player = (unsigned)(uintptr_t)req->user_ctx;
+    return rg_vpad_ws_handle_frame_player(req, player);
 }
 
-static esp_err_t vpad2_ws_handler(httpd_req_t *req)
-{
-    return rg_vpad_ws_handle_frame_player(req, 1);
-}
+
 #endif
 
 static httpd_handle_t server;
@@ -748,21 +746,21 @@ void webui_start(void)
         .uri       = "/vpad/ws",
         .method    = HTTP_GET,
         .handler   = vpad_ws_handler,
-        .user_ctx  = NULL,
+        .user_ctx  = (void*)0,
         .is_websocket = true,
     });
     httpd_register_uri_handler(server, &(httpd_uri_t){
         .uri       = "/vpad2/ws",
         .method    = HTTP_GET,
-        .handler   = vpad2_ws_handler,
-        .user_ctx  = NULL,
+        .handler   = vpad_ws_handler,
+        .user_ctx  = (void*)1,
         .is_websocket = true,
     });
     httpd_register_uri_handler(server, &(httpd_uri_t){
         .uri       = "/ws",
         .method    = HTTP_GET,
         .handler   = vpad_ws_handler,
-        .user_ctx  = NULL,
+        .user_ctx  = (void*)0,
         .is_websocket = true,
     });
 #endif
